@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Publica os datasets do Prometheus (G1 + Dex3) no Hugging Face, cada um com README (dataset card) (09/11/2026).
 
-17/12: na organização LCAD-UFES, PRIVADOS por padrão (--publico para abrir), cards em português, + cafe2/cafe3.
+17/12: na organização LCAD-UFES, PÚBLICOS (--privado para fechar), cards em português, + cafe2/cafe3.
 Para cada tarefa sobem DOIS repositórios de dataset:
   <usuario>/prometheus-g1-dex3-<tarefa>       o BRUTO, como a teleoperação VR gravou (LeRobot v3, juntas + Dex3)
   <usuario>/prometheus-g1-dex3-<tarefa>-wla   o CONVERTIDO para o UnifoLM-WLA (converte_dataset_dex3_wla.py:
@@ -276,7 +276,7 @@ Contato: {CONTATO}. Cite também o UnifoLM-WLA-1.0 (Unitree, 2026).
 
 def tabela_git(usuario):
     L = ["# Datasets do Prometheus (G1 + Dex3)", "",
-         f"Todos no Hugging Face, na organização **{usuario}** (privados: peça acesso). **Bruto** = como a teleoperação VR "
+         f"Todos no Hugging Face, na organização **{usuario}** (datasets públicos, CC BY 4.0; os modelos são privados). **Bruto** = como a teleoperação VR "
          "gravou (LeRobot); **WLA** = convertido para o UnifoLM-WLA (`lerobot-ext/wla/treino/converte_dataset_dex3_wla.py`: "
          "pose da mão, dedos fig6d, pressão por almofada, profundidade da cabeça). O treino usa o WLA.",
          "", "## Nossos", "",
@@ -305,7 +305,7 @@ def tabela_git(usuario):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--usuario", default=ORG, help="dono dos repositórios (padrão: a organização LCAD-UFES)")
-    ap.add_argument("--publico", action="store_true", help="cria públicos (padrão: PRIVADOS)")
+    ap.add_argument("--privado", action="store_true", help="cria privados (padrão: PÚBLICOS; os modelos é que ficam privados)")
     ap.add_argument("--cards", default="/data/mrwlker/hf_cards")
     ap.add_argument("--so-cards", action="store_true")
     ap.add_argument("--so-tabela", action="store_true")
@@ -329,7 +329,7 @@ def main():
             print(f"📝 {d}/README.md", flush=True)
             if a.so_cards:
                 continue
-            api.create_repo(repo, repo_type="dataset", private=not a.publico, exist_ok=True)
+            api.create_repo(repo, repo_type="dataset", private=a.privado, exist_ok=True)
             # links simbólicos (V7/V9 apontam para os vídeos/dados de antes): o upload segue o link
             api.upload_large_folder(repo_id=repo, repo_type="dataset", folder_path=str(origem),
                                     ignore_patterns=["README.md", "*.bak*", ".cache/**"])
