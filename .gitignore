@@ -17,3 +17,8 @@ wandb/
 lerobot-ext/tracelr/target/
 MUJOCO_LOG.TXT
 *.log
+
+# 17/12: backups locais, paper e caches fora do git
+*.bak-*
+artigo/
+lerobot-ext/wla/g1_29_model_cache_*.pkl
