@@ -260,6 +260,96 @@ def publica_cameras(fila, parar):
                                       "servidor": {"versao": "sim_cafe_wla", "config": "MuJoCo"}}).encode("utf-8")])
 
 
+# ── 25/11: VISTA PELO NAVEGADOR (--web PORTA): a PGX não tem monitor. A página mostra uma vista de fora que gira
+# com o mouse (arrastar = girar, roda = zoom, botão direito arrastando = mover o alvo) e as 4 câmeras do robô.
+VISTA = {"az": 200.0, "el": -25.0, "dist": 1.6, "look": [0.35, 0.0, PELVIS_Z]}
+QUADROS = {}
+TRAVA_WEB = threading.Lock()
+PAGINA = """<!doctype html><html lang="pt-br"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Simulação do café</title><style>
+body{margin:0;background:#15171c;color:#dde;font:14px system-ui}h1{font-size:16px;margin:10px 14px}
+#fora{width:100%;max-width:1280px;display:block;margin:0 auto;cursor:grab;user-select:none}
+.grade{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:6px;max-width:1280px;margin:0 auto}
+.grade div{text-align:center}.grade img{width:100%;display:block;background:#000}p{margin:4px 14px;color:#99a}
+@media(max-width:700px){.grade{grid-template-columns:repeat(2,1fr)}}</style>
+<h1>Simulação do café (MuJoCo na PGX)</h1><p>Arraste para girar · roda do mouse = zoom · botão direito arrastando = mover o alvo</p>
+<img id="fora" src="/jpg/fora" draggable="false">
+<div class="grade"><div><img id="head_stereo_left">cabeça (esq.)</div><div><img id="head_stereo_right">cabeça (dir.)</div>
+<div><img id="wrist_left">punho esquerdo</div><div><img id="wrist_right">punho direito</div></div>
+<script>
+const ids=["fora","head_stereo_left","head_stereo_right","wrist_left","wrist_right"];
+function laco(id){const im=document.getElementById(id);im.onload=im.onerror=()=>setTimeout(()=>{im.src="/jpg/"+id+"?"+Date.now()},id=="fora"?50:150);im.src="/jpg/"+id+"?"+Date.now();}
+ids.forEach(laco);
+const f=document.getElementById("fora");let arr=null;
+f.oncontextmenu=e=>e.preventDefault();
+f.onmousedown=e=>{arr={x:e.clientX,y:e.clientY,b:e.button}};window.onmouseup=()=>arr=null;
+window.onmousemove=e=>{if(!arr)return;const dx=e.clientX-arr.x,dy=e.clientY-arr.y;arr.x=e.clientX;arr.y=e.clientY;
+ fetch(arr.b==2?`/orbita?px=${dx}&py=${dy}`:`/orbita?daz=${-dx*0.4}&del=${-dy*0.4}`)};
+f.onwheel=e=>{e.preventDefault();fetch(`/orbita?ddist=${e.deltaY>0?0.1:-0.1}`)};
+</script></html>"""
+
+
+def servidor_web(porta, parar):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlparse
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _manda(self, corpo, tipo):
+            self.send_response(200)
+            self.send_header("Content-Type", tipo)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(corpo)
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            if u.path == "/":
+                return self._manda(PAGINA.encode("utf-8"), "text/html; charset=utf-8")
+            if u.path.startswith("/jpg/"):
+                with TRAVA_WEB:
+                    b = QUADROS.get(u.path[5:])
+                if b is None:
+                    self.send_response(404)
+                    return self.end_headers()
+                return self._manda(b, "image/jpeg")
+            if u.path == "/orbita":
+                q = {k: float(v[0]) for k, v in parse_qs(u.query).items()}
+                with TRAVA_WEB:
+                    VISTA["az"] += q.get("daz", 0.0)
+                    VISTA["el"] = float(np.clip(VISTA["el"] + q.get("del", 0.0), -89, 89))
+                    VISTA["dist"] = float(np.clip(VISTA["dist"] * (1 + q.get("ddist", 0.0)), 0.3, 8.0))
+                    if "px" in q or "py" in q:   # move o alvo no plano da tela
+                        az = np.radians(VISTA["az"])
+                        k = 0.0015 * VISTA["dist"]
+                        VISTA["look"][0] += k * (q.get("px", 0) * np.sin(az))
+                        VISTA["look"][1] += k * (-q.get("px", 0) * np.cos(az))
+                        VISTA["look"][2] += k * q.get("py", 0)
+                return self._manda(b"ok", "text/plain")
+            self.send_response(404)
+            self.end_headers()
+
+    srv = ThreadingHTTPServer(("0.0.0.0", porta), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    print(f"🌐 vista da simulação em http://0.0.0.0:{porta}", flush=True)
+
+
+def atualiza_web(r_fora, d, imgs):
+    cam = mujoco.MjvCamera()
+    with TRAVA_WEB:
+        cam.lookat[:] = VISTA["look"]
+        cam.distance, cam.azimuth, cam.elevation = VISTA["dist"], VISTA["az"], VISTA["el"]
+    r_fora.update_scene(d, camera=cam)
+    fora = cv2.cvtColor(r_fora.render(), cv2.COLOR_RGB2BGR)
+    novos = {"fora": cv2.imencode(".jpg", fora, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()}
+    for k, v in imgs.items():
+        novos[k] = cv2.imencode(".jpg", v, [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes()
+    with TRAVA_WEB:
+        QUADROS.update(novos)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--maca", type=float, nargs=2, default=[0.40, -0.10], help="x y da maçã (m, frame da pelvis)")
@@ -275,6 +365,7 @@ def main():
     ap.add_argument("--fps", type=float, default=30.0)
     ap.add_argument("--foto", default=None, help="salva as 4 câmeras (e uma vista de fora) e sai")
     ap.add_argument("--sem-janela", action="store_true")
+    ap.add_argument("--web", type=int, default=0, help="25/11: porta da vista pelo navegador (0 = desligada)")
     a = ap.parse_args()
     if a.aleatorio:
         rng = np.random.default_rng()
@@ -309,6 +400,10 @@ def main():
     print(f"🍎 sim do café: maçã em {np.round(a.maca, 2)}, X em {np.round(a.x, 2)} | portas 5555, 6000-6007 "
           f"em 127.0.0.1 | ponte: {a.vel_braco} rad/s, kp {a.kp_braco}/{a.kp_punho}", flush=True)
 
+    r_fora = None
+    if a.web:
+        servidor_web(a.web, parar)
+        r_fora = mujoco.Renderer(m, height=720, width=1280)
     viewer = None
     if not a.sem_janela:
         viewer = mujoco.viewer.launch_passive(m, d, show_left_ui=False, show_right_ui=False)
@@ -325,6 +420,8 @@ def main():
                     fila.put_nowait((imgs, time.time()))
                 except queue.Full:
                     pass
+                if r_fora is not None:
+                    atualiza_web(r_fora, d, imgs)
             if viewer is not None:
                 viewer.sync()
             if time.time() - t_log > 5:
