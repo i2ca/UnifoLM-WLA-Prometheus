@@ -1,0 +1,111 @@
+# CAFÉ NA MESA NOVA (toalha listrada, 12/11/2026) — ETAPA 07/10: PEGAR a chaleira pela alça.
+#
+# Frase (é o que o modelo recebe): "Pick up the electric kettle by its handle."
+#
+#   cd lerobot-ext
+#   conda activate prometheus-vla
+#   python init_lerobot_record_v2.py --config_path=config/record/record_vr_cafe2_07_pegar_chaleira.yaml
+#   (continuar o mesmo dataset outro dia: acrescente --resume=true)
+#
+# COMEÇA (antes de apertar A): chaleira na base (com ÁGUA FRIA, pela metade); mão direita vazia e aberta.
+# TERMINA (segure 2-3 s parado e aperte A): chaleira na mão direita, fora da base, levantada uns 10 cm, em pé (sem derramar), parada.
+# FASES (para o ER-1 rotular depois, nesta ordem): aproximar a mão da alça | fechar a mão na alça | levantar da base | segurar parada.
+#
+# REGRAS DESTA SÉRIE (treino do zero com o ER-1 no controle):
+#   - Só a MÃO DIREITA trabalha; o braço esquerdo fica parado na pose de gravação.
+#   - Uma etapa por dataset. O fim de uma etapa é o começo da seguinte: termine sempre do mesmo jeito.
+#   - Os outros objetos do café FICAM na mesa (cafeteira, garrafa térmica, copinhos, funil, jarra, açucareiro).
+#     Tire só o que não é do café (tesoura, rolo de fita).
+#   - Tudo o que a mão toca tem de aparecer na câmera de BAIXO (confira na janela Cabeça do app antes de gravar).
+#   - Varie a posição do objeto da etapa 5-10 cm e o robô ±3 cm / ±5° entre episódios; movimento devagar.
+#   - 1-2 episódios de CORREÇÃO a cada 10 (erra um pouco a mão e corrige).
+#   - Controle: o script sobe SEM gravar; X destrava, A começa/salva, B descarta; ESC ou a voz "finalizar" encerra.
+#   - enable_locomotion: false SEMPRE (04/11: o G1 andou e derrubou a mesa).
+
+robot:
+  type: unitree_g1_dex3
+  robot_ip: "192.168.123.164"
+  use_loco: true
+  use_waist_yaw: true
+  waist_yaw_limit: 1.0
+  cameras_wla: true
+  cameras_wla_estereo: false       # 12/11: sem a ZED não existe o olho direito (a gravação caía com timeout na câmera)
+  cameras_wla_profundidade: true   # grava a head_depth (profundidade medida da D435i da cabeça, a que o WLA usa)
+  cameras_wla_panoramica: true     # 12/11: grava a câmera de CIMA da cabeça (head_panoramica 640x360, a do ER-1)
+  gravar_locomocao: true      # base.vx/vy/vyaw/height no vetor de ação: registra se o robô andou
+  gravar_pernas_cintura: true # estado: 12 juntas das pernas + roll/pitch da cintura MEDIDOS (lower_body do WLA)
+  cintura_reta: true          # coluna RETA: roll/pitch da cintura seguros em 0 (kp/kd 300/8), não onde o peso deixar
+  use_depth_camera: false
+  use_wrist_camera: false
+
+teleop:
+  type: xr_g1_arm
+  zmq: true
+  img_server_ip: "192.168.123.164"
+  input_mode: "controller"
+  display_mode: "ego"
+  ee_type: "dex3"
+  dashboard: true
+  dashboard_port: 8080
+  vuer_host_ip: ""
+  head_cam_size: 1.0
+  head_cam_distance: 1.5
+  show_hud: true
+  show_robot_status: true   # 2a linha do HUD: bateria, panico, temperaturas, tato (painel :8095 do robo)
+  pinca_calibrada: true     # gatilho = pinça com as pontas alinhadas (04/11)
+  pinca_aperto: 1.4         # fecha 40% além do encontro das pontas; não fechou -> 1.6
+
+  stereo_head: false   # 3D ficou ruim (30/09): tela 2D com o olho esquerdo da ZED
+  # pitch do punho ESQUERDO com a peça danificada e calçado (01/10): a IK não usa essa junta e a mantém
+  # neste ângulo (sem isso o yaw do punho ficava pulando). Confira o ângulo no painel :8095; tire a linha
+  # quando o punho for consertado.
+  juntas_fixas: {left_wrist_pitch_joint: 0.33}
+  head_cam_keys: ["head_stereo_left", "head_stereo_left"]   # 12/11: sem olho direito
+
+  torso_follows_head: true
+  torso_head_gain: 1.0
+  torso_max_speed: 0.8
+  torso_head_deadzone: 0.05
+  waist_yaw_limit: 1.0
+  waist_invert: false
+  head_yaw_lock: true
+
+  # 04/11: SEM ANDAR (o G1 já andou sozinho ao iniciar e derrubou a mesa): o teleop nunca manda nada para a 6005.
+  enable_locomotion: false
+  loco_style: "original"
+  loco_port: 6005
+  loco_ip: ""
+  loco_max_speed: 0.3
+  loco_max_lateral: 0.2
+  loco_max_yaw: 0.5
+  loco_deadzone: 0.2
+  loco_no_dataset: true       # manda o comando de andar para o dataset (precisa do gravar_locomocao do robô)
+
+  # painel da câmera do punho direito, que segue a sua mão (agora na 5555, chave wrist_right)
+  show_wrist_cam: true
+  wrist_img_port: 5555
+  wrist_cam_name: "wrist_right"
+  wrist_cam_extra: "head_panoramica"   # câmera de CIMA da cabeça num painel logo ACIMA do painel do punho direito
+  wrist_cam_left: "wrist_left"         # 13/11: câmera do punho esquerdo num painel que segue a mão esquerda
+  paineis_opacidade: 0.75              # 13/11: painéis das mãos semitransparentes (1 = opaco)
+  wrist_cam_side: "right"
+  wrist_cam_size: 0.10
+  wrist_cam_offset: [0.0, -0.14, 0.0]
+
+dataset:
+  repo_id: Mrwlker/cafe2_07_pegar_chaleira
+  root: "meu_dataset/cafe2_07_pegar_chaleira"
+  push_to_hub: false
+  # Vídeos encodados DURANTE o episódio (o salvar fica rápido). Se o laço de gravação ficar lento no
+  # notebook, troque para false — o controle do robô continua vivo no salvar de qualquer jeito (injeção 6).
+  streaming_encoding: true
+  encoder_threads: 2
+  single_task: "Pick up the electric kettle by its handle."
+  fps: 30
+  num_episodes: 100000   # sem limite: termine com ESC ou a voz "finalizar"
+  episode_time_s: 3600   # 1 h: o episódio só acaba no A (salva) ou B (descarta)
+  reset_time_s: 3600     # 1 h: arrume a cena e aperte A para começar o próximo
+  rgb_encoder:
+    vcodec: "h264"
+
+play_sounds: false

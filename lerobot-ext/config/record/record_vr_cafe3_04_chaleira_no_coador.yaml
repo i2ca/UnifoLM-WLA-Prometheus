@@ -1,0 +1,117 @@
+# CAFÉ NA MESA DE PANO BRANCO (09/12/2026) — ETAPA 04: levar a chaleira ao coador e DESPEJAR a água.
+# Dataset NOVO cafe3_04_chaleira_no_coador. Mesma frase do cafe2_08 (que nunca chegou a ser gravado).
+#
+# Frase (é o que o modelo recebe): "Pour water from the electric kettle into the coffee dripper."
+#   (a frase do coador é "coffee DRIPPER" em todos os datasets novos; "strainer" é a do dataset antigo e confunde o modelo)
+#
+#   cd lerobot-ext
+#   conda activate prometheus-vla
+#   python init_lerobot_record_v2.py --config_path=config/record/record_vr_cafe3_04_chaleira_no_coador.yaml
+#   (continuar o mesmo dataset outro dia: acrescente --resume=true)
+#
+# COMEÇA (antes de apertar A): chaleira JÁ NA MÃO direita, ~10 cm acima da mesa, em pé e dentro da imagem (= o fim da
+#   etapa 03: pegue antes de apertar A); caneca embaixo do coador.
+# TERMINA (segure 2-3 s parado e aperte A): água despejada no coador; chaleira de volta em pé, ainda na mão, parada,
+#   ao lado do coador (devolver à base seria a etapa seguinte).
+#
+# PLANO: 50 EPISÓDIOS
+#   - 36 normais: leva a chaleira até o coador (bico sobre o funil), inclina devagar, despeja ~2 s, endireita, segura.
+#     Varie onde a chaleira começa (5-10 cm entre episódios) e o coador ±3-5 cm de lugar a cada ~5 episódios.
+#   - 8 de RECUPERAÇÃO: comece com a chaleira já no meio do caminho (mais alta, mais à direita, ou mais perto) — o modelo
+#     precisa saber continuar de qualquer ponto, não só do início.
+#   - 6 com o coador em lugares bem diferentes (8-10 cm): no cafe3_02 o coador nunca saiu do lugar e o modelo decorou a
+#     posição em vez de olhar a imagem.
+#   - A cintura pode girar para o coador (no cafe3_02 girou ~19°), sempre do mesmo jeito.
+#   - Pouca água por episódio (despejar ~2 s) para a chaleira não esvaziar: complete até a metade a cada ~5 episódios.
+#   - Só a MÃO DIREITA trabalha; o braço esquerdo fica parado. Tudo o que a mão toca aparece na câmera de BAIXO.
+#   - Controle: o script sobe SEM gravar; X destrava (alinhe a mão do VR com a do robô ANTES), A começa/salva,
+#     B descarta; ESC ou a voz "finalizar" encerra.
+#   - enable_locomotion: false SEMPRE (04/11: o G1 andou e derrubou a mesa).
+
+robot:
+  type: unitree_g1_dex3
+  robot_ip: "192.168.123.164"
+  use_loco: true
+  use_waist_yaw: true
+  waist_yaw_limit: 1.0
+  cameras_wla: true
+  cameras_wla_estereo: false       # 12/11: sem a ZED não existe o olho direito (a gravação caía com timeout na câmera)
+  cameras_wla_profundidade: true   # grava a head_depth (profundidade medida da D435i da cabeça, a que o WLA usa)
+  cameras_wla_panoramica: true     # 12/11: grava a câmera de CIMA da cabeça (head_panoramica 640x360, a do ER-1)
+  gravar_locomocao: true      # base.vx/vy/vyaw/height no vetor de ação: registra se o robô andou
+  gravar_pernas_cintura: true # estado: 12 juntas das pernas + roll/pitch da cintura MEDIDOS (lower_body do WLA)
+  cintura_reta: true          # coluna RETA: roll/pitch da cintura seguros em 0 (kp/kd 300/8), não onde o peso deixar
+  use_depth_camera: false
+  use_wrist_camera: false
+
+teleop:
+  type: xr_g1_arm
+  zmq: true
+  img_server_ip: "192.168.123.164"
+  input_mode: "controller"
+  display_mode: "ego"
+  ee_type: "dex3"
+  dashboard: true
+  dashboard_port: 8080
+  vuer_host_ip: ""
+  head_cam_size: 1.0
+  head_cam_distance: 1.5
+  show_hud: true
+  show_robot_status: true   # 2a linha do HUD: bateria, panico, temperaturas, tato (painel :8095 do robo)
+  pinca_calibrada: true     # gatilho = pinça com as pontas alinhadas (04/11)
+  pinca_aperto: 1.4         # fecha 40% além do encontro das pontas; não fechou -> 1.6
+
+  stereo_head: false   # 3D ficou ruim (30/09): tela 2D com o olho esquerdo da ZED
+  # pitch do punho ESQUERDO com a peça danificada e calçado (01/10): a IK não usa essa junta e a mantém
+  # neste ângulo (sem isso o yaw do punho ficava pulando). Confira o ângulo no painel :8095; tire a linha
+  # quando o punho for consertado.
+  juntas_fixas: {left_wrist_pitch_joint: 0.33}
+  head_cam_keys: ["head_stereo_left", "head_stereo_left"]   # 12/11: sem olho direito
+
+  torso_follows_head: true
+  torso_head_gain: 1.0
+  torso_max_speed: 0.8
+  torso_head_deadzone: 0.05
+  waist_yaw_limit: 1.0
+  waist_invert: false
+  head_yaw_lock: true
+
+  # 04/11: SEM ANDAR (o G1 já andou sozinho ao iniciar e derrubou a mesa): o teleop nunca manda nada para a 6005.
+  enable_locomotion: false
+  loco_style: "original"
+  loco_port: 6005
+  loco_ip: ""
+  loco_max_speed: 0.3
+  loco_max_lateral: 0.2
+  loco_max_yaw: 0.5
+  loco_deadzone: 0.2
+  loco_no_dataset: true       # manda o comando de andar para o dataset (precisa do gravar_locomocao do robô)
+
+  # painel da câmera do punho direito, que segue a sua mão (agora na 5555, chave wrist_right)
+  show_wrist_cam: true
+  wrist_img_port: 5555
+  wrist_cam_name: "wrist_right"
+  wrist_cam_extra: "head_panoramica"   # câmera de CIMA da cabeça num painel logo ACIMA do painel do punho direito
+  wrist_cam_left: "wrist_left"         # 13/11: câmera do punho esquerdo num painel que segue a mão esquerda
+  paineis_opacidade: 0.75              # 13/11: painéis das mãos semitransparentes (1 = opaco)
+  wrist_cam_side: "right"
+  wrist_cam_size: 0.10
+  wrist_cam_offset: [0.0, -0.14, 0.0]
+
+dataset:
+  repo_id: Mrwlker/cafe3_04_chaleira_no_coador
+  root: "meu_dataset/cafe3_04_chaleira_no_coador"
+  push_to_hub: false
+  # Vídeos encodados DURANTE o episódio (o salvar fica rápido). Se o laço de gravação ficar lento no
+  # notebook, troque para false — o controle do robô continua vivo no salvar de qualquer jeito (injeção 6).
+  streaming_encoding: true
+  encoder_threads: 2
+  single_task: "Pour water from the electric kettle into the coffee dripper."
+  fps: 30
+  num_episodes: 100000   # sem limite: termine com ESC ou a voz "finalizar"
+  episode_time_s: 3600   # 1 h: o episódio só acaba no A (salva) ou B (descarta)
+  reset_time_s: 3600     # 1 h: arrume a cena e aperte A para começar o próximo
+  rgb_encoder:
+    vcodec: "h264"
+
+play_sounds: false

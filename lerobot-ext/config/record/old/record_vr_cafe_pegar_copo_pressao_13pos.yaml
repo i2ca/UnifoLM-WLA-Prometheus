@@ -1,28 +1,29 @@
-# GRAVAÇÃO PARA O ER-1 (04/11) — ACHAR a luz vermelha da chaleira e ver se ela MUDOU (acendeu / apagou).
-# NÃO é para treinar o WLA. A luz é pequena (2-3 px na cabeça): o ER-1 vai 1) APONTAR onde a luz fica, 2) olhar um
-# recorte ampliado ali e 3) COMPARAR com o recorte de antes -> "mudou?". Os rótulos saem dos próprios quadros
-# (a diferença vermelha entre "apagada" e "acesa" no mesmo episódio dá ONDE está a luz e QUANDO mudou).
+# GRAVAÇÃO (04/11) — PEGAR o COPO BRANCO na MESMA MESA do treino, COM A PRESSÃO DA DEX3 (108 canais por mão;
+# o tato é gravado sempre, não precisa de flag). Para o LoRA do WLA sentir a pegada.
 #
-# Frase (só para o registro): "Wait until the electric kettle turns off."
+# Frase: "Pick up the white mug."   (a mesma do copo_branco_2026-10-01 em que o WLA foi treinado)
 #
 #   cd lerobot-ext
 #   conda activate prometheus-vla
-#   python init_lerobot_record_v2.py --config_path=config/record/record_vr_cafe_chaleira_espera_er1.yaml
+#   python init_lerobot_record_v2.py --config_path=config/record/record_vr_cafe_pegar_copo_pressao_13pos.yaml --posicoes=13x5
+#   (continuar outro dia: acrescente --resume=true; o HUD continua a contagem pelos episódios já salvos)
 #
-# ÁGUA: sempre com água (uma xícara ferve em poucos minutos). NUNCA vazia.
-# DOIS TIPOS DE EPISÓDIO (1-2 min cada; alterne):
-#   ACENDER: luz apagada ~5 s -> você liga a chaleira -> luz acesa ~20 s -> A.
-#   APAGAR:  com a chaleira JÁ quente e ligada (luz acesa) ~10 s -> espere desligar sozinha (ou desligue você)
-#            -> luz apagada ~5 s -> A.
-# PARA ELE APRENDER A ACHAR A LUZ EM QUALQUER LUGAR (o mais importante):
-#   - a chaleira em lugares diferentes da mesa e GIRADA (luz de frente, de lado, meio escondida pela alça);
-#   - o ROBÔ olhando de posições diferentes: em parte dos episódios gire a CINTURA DEVAGAR pela teleoperação
-#     (a luz anda pela imagem e muda de tamanho); os braços parados e longe da chaleira;
-#   - a luz da sala acesa/apagada, alguém passando na frente às vezes.
-# NÃO tape a luz com a mão ao ligar/desligar: aperte e tire a mão logo.
-# Meta: ~15-20 episódios (metade ACENDER, metade APAGAR).
+# O SCRIPT SOBE SEM GRAVAR ("REC AGUARDANDO A"): coloque o VR, destrave no X e aperte A para começar o 1o episódio.
 #
-# Controle: A encerra e SALVA (B descarta). Termine com ESC ou a voz "finalizar".
+# 13 POSIÇÕES x 5 PEGADAS = 65 episódios. O HUD mostra "POS k/13 PEGADA j/5"; quando a pílula fica AMARELA CHEIA é a
+#   1a pegada de uma posição nova: mude o copo de lugar antes de apertar A.
+#   As posições: aleatórias, PERTO de onde ele foi treinado (o miolo da mesa que o copo_branco cobriu), espalhadas
+#   uns 5-15 cm umas das outras, frente/trás e esquerda/direita; a alça virada para lados diferentes entre as 5
+#   pegadas da mesma posição. Os outros objetos da mesa no lugar de sempre.
+#
+# COMEÇA: pose de gravação do painel :8095, mão aberta, 1-2 s parado (o "repouso" da pressão de cada canal).
+# TERMINA: copo levantado ~15-20 cm acima da mesa, parado ~1 s.
+# A PEGADA: chega devagar, fecha UMA vez e firme (sem abrir e fechar de novo), espera ~0,5 s e só então levanta.
+#   O HUD mostra o TATO (kPa) de cada mão: confira que a direita sobe ao fechar.
+# SEM ANDAR: enable_locomotion false (o analogico esquerdo nao anda). SEMPRE IGUAL: cintura reta, robô de pé na altura de sempre, ZED do init em 4/4/0/100.
+#
+# Controle: A encerra e SALVA (B descarta; X trava/destrava); arrume e aperte A para o próximo.
+# Termine com ESC ou a voz "finalizar".
 
 robot:
   type: unitree_g1_dex3
@@ -51,6 +52,7 @@ teleop:
   head_cam_size: 1.0
   head_cam_distance: 1.5
   show_hud: true
+  show_robot_status: true   # 2a linha do HUD: bateria, panico, temperaturas, tato (painel :8095 do robo)
 
   stereo_head: false   # 3D ficou ruim (30/09): tela 2D com o olho esquerdo da ZED
   # pitch do punho ESQUERDO com a peça danificada e calçado (01/10): a IK não usa essa junta e a mantém
@@ -67,7 +69,9 @@ teleop:
   waist_invert: false
   head_yaw_lock: true
 
-  enable_locomotion: true
+  # 04/11: SEM ANDAR -- o G1 andou para a frente sozinho logo ao iniciar e derrubou a mesa. Com false o teleop
+  # NUNCA manda nada para a porta 6005 (o analogico esquerdo nao faz nada). O base.* continua no dataset, sempre 0.
+  enable_locomotion: false
   loco_style: "original"
   loco_port: 6005
   loco_ip: ""
@@ -86,14 +90,14 @@ teleop:
   wrist_cam_offset: [0.0, -0.14, 0.0]
 
 dataset:
-  repo_id: Mrwlker/cafe_chaleira_espera_er1
-  root: "meu_dataset/cafe_chaleira_espera_er1"
+  repo_id: Mrwlker/cafe_pegar_copo_pressao_13pos
+  root: "meu_dataset/cafe_pegar_copo_pressao_13pos"
   push_to_hub: false
   # Vídeos encodados DURANTE o episódio (o salvar fica rápido). Se o laço de gravação ficar lento no
   # notebook, troque para false — o controle do robô continua vivo no salvar de qualquer jeito (injeção 6).
   streaming_encoding: true
   encoder_threads: 2
-  single_task: "Wait until the electric kettle turns off."
+  single_task: "Pick up the white mug."
   fps: 30
   num_episodes: 100000   # sem limite: termine com ESC ou a voz "finalizar"
   episode_time_s: 3600   # 1 h: o episódio só acaba no A (salva) ou B (descarta)
