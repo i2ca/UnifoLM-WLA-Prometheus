@@ -77,33 +77,8 @@ class Leitor:
         return self.msg is not None and time.time() - self.t < idade
 
 
-class Maos:
-    def __init__(self, ctx, robo):
-        self.q, self.t = {}, {}
-        s = ctx.socket(zmq.SUB)
-        s.setsockopt_string(zmq.SUBSCRIBE, "")
-        s.connect(f"tcp://{robo}:6002")
-        threading.Thread(target=self._laco, args=(s,), daemon=True).start()
-
-    def _laco(self, s):
-        while True:
-            try:
-                d = json.loads(s.recv().decode("utf-8"))["data"]
-                self.q[d["side"]] = [float(m["q"]) for m in d["motor_state"]]
-                self.t[d["side"]] = time.time()
-            except Exception:
-                time.sleep(0.02)
-
-    def vivo(self):
-        return all(time.time() - self.t.get(k, 0) < 0.5 for k in ("left", "right"))
-
-    def garra(self, lado):
-        """Dex3 -> escala da garra Dex1 do WLA (5,5 aberta ... 0 fechada)."""
-        q = self.q.get(lado)
-        if q is None:
-            return 5.5
-        fech = float(np.clip(np.mean(np.abs(q)) / 1.5, 0, 1))
-        return 5.5 * (1 - fech)
+# 09/11: o leitor das mãos (juntas + tato das 9 almofadas) mora em tato_dex3.py, junto com o mapa de ocupação
+from tato_dex3 import MaosDex3 as Maos  # noqa: E402,F401
 
 
 def para_4x3(img, w=640, h=480):

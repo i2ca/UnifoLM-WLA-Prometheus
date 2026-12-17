@@ -9,6 +9,8 @@ devolve a resposta. Cada pergunta fica salva em ~/er1_perguntas/ (imagem + respo
     GET /pergunta?q=<pergunta em inglês>[&cam=head_stereo_left[,wrist_right]][&livre=1][&escala=0.5][&lora=0|1]
         -> {"resposta": "yes", "sim": true, "ms": 850, "imagem": ".../0003.jpg", "cru": "..."}
         (&max=N limita o tamanho da resposta livre; sem livre=1 a pergunta ganha "Answer only yes or no."; com livre=1 a resposta é texto livre)
+        (05/11) &img=<caminho de um JPEG na PGX> usa essa foto no lugar da câmera; &recorte=x0,y0,x1,y1 (frações da imagem)
+        recorta e amplia essa região antes de perguntar -- a luz da chaleira tem poucos pixels na cabeça
     GET /traduz?t=<texto>   tradução para PT-BR (só texto)
     GET /ultima.jpg    a imagem da última pergunta
 
@@ -31,10 +33,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
-import zmq
+try:
+    import zmq
+except ImportError:   # 15/11: a Athena não tem pyzmq (testes só com &img=)
+    zmq = None
 from PIL import Image
 
-ER1 = "playground/Pretrained_models/UnifoLM-ER-1"
+import os  # noqa: E402
+
+ER1 = os.environ.get("ER1_MODELO", "playground/Pretrained_models/UnifoLM-ER-1")   # 15/11: Athena = /data/mrwlker/UnifoLM-ER-1
 
 
 class Cameras:
@@ -57,6 +64,9 @@ class Cameras:
         return None if b is None else cv2.imdecode(np.frombuffer(base64.b64decode(b), np.uint8), cv2.IMREAD_COLOR)
 
     def _laco(self):
+        if zmq is None:   # 15/11: sem pyzmq (Athena, testes com &img=): sem câmera ao vivo
+            print("[ER-1] sem pyzmq: só perguntas com &img=", flush=True)
+            return
         while True:
             s = zmq.Context.instance().socket(zmq.SUB)
             s.setsockopt_string(zmq.SUBSCRIBE, "")
@@ -79,6 +89,19 @@ class Cameras:
             s.close()
 
 
+def junta_vertical(quadros):
+    """11/11: várias câmeras numa imagem SÓ, uma embaixo da outra (1ª em cima), todas na largura da 1ª. Tira as
+    faixas pretas (a câmera da cabeça vem centrada num quadro 640x480). Uso: cam=head_panoramica+head_stereo_left."""
+    larg = min(q.shape[1] for q in quadros)
+    partes = []
+    for q in quadros:
+        claro = np.where(q.max(axis=2).mean(axis=1) > 12)[0]      # linhas que não são faixa preta
+        if len(claro) > 20:
+            q = q[claro[0]:claro[-1] + 1]
+        partes.append(cv2.resize(q, (larg, round(q.shape[0] * larg / q.shape[1])), interpolation=cv2.INTER_AREA))
+    return np.vstack(partes)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--robo", default="192.168.123.164")
@@ -86,6 +109,9 @@ def main():
     ap.add_argument("--adaptador", default=str(Path.home() / "DEV/unifolm-wla/playground/Checkpoints/er1_lora_prometheus/adaptador_ep2"),
                     help="LoRA do ER-1 treinado na nossa cena (94,9%% nas perguntas de teste); '' = só o original. "
                          "Ligado nas perguntas com lora=1; desligado na descrição livre e na tradução")
+    ap.add_argument("--lora-livre", action="store_true",
+                    help="11/11: a conversa LIVRE (e o stream) também usa o adaptador (ER-1 v2: EPIC + LCAD); "
+                         "sem isto o adaptador só entra nas perguntas sim/não")
     ap.add_argument("--rgb", action="store_true", help="se as cores saírem trocadas (maçã azul), use isto")
     ap.add_argument("--pasta", default=str(Path.home() / "er1_perguntas"))
     a = ap.parse_args()
@@ -110,18 +136,41 @@ def main():
     trava = threading.Lock()
     estado = {"n": len(list(pasta.glob("*.json"))), "ultima": None}
 
-    def monta(q, cam, livre, escala=1.0):
+    def recorta(b, recorte, lado=448):
+        """05/11: recorte=(x0, y0, x1, y1) em frações -> a região ampliada (o lado maior vira `lado` px)."""
+        h, w = b.shape[:2]
+        x0, y0, x1, y1 = recorte
+        c = b[int(y0 * h):max(int(y1 * h), int(y0 * h) + 2), int(x0 * w):max(int(x1 * w), int(x0 * w) + 2)]
+        f = lado / max(c.shape[:2])
+        return cv2.resize(c, None, fx=f, fy=f, interpolation=cv2.INTER_CUBIC)
+
+    def monta(q, cam, livre, escala=1.0, img=None, recorte=None):
         """(msgs, bgr) da pergunta, ou ({"erro": ...}, None) sem imagem recente."""
         # cam pode ser várias, separadas por vírgula (02/10: cabeça + punho direito para a narração): vão em ordem
         bgrs = []
+        if img:   # 05/11: uma foto salva (captura_luz.py) no lugar da câmera
+            lidas = [cv2.imread(i) for i in img.split("+")]   # 11/11: a.jpg+b.jpg = juntas numa imagem só
+            if any(x is None for x in lidas):
+                return {"erro": f"não consegui ler a imagem {img}"}, None
+            b = lidas[0] if len(lidas) == 1 else junta_vertical(lidas)
+            # 11/11: o arquivo tem as cores DE VERDADE (as fotos das perguntas agora também são salvas assim)
+            bgrs = [b if not a.rgb else cv2.cvtColor(b, cv2.COLOR_BGR2RGB)]   # -> convenção da câmera
+            cam = ""
         for c in [c for c in cam.split(",") if c]:   # 30/10: cam vazia = pergunta só de texto (robô desligado)
-            t = cams.t.get(c, 0)
-            b = cams.quadro(c)
+            if "+" in c:   # 11/11: head_panoramica+head_stereo_left = as duas juntas numa imagem só
+                partes = [(cams.quadro(x), cams.t.get(x, 0)) for x in c.split("+")]
+                t = min(tt for _, tt in partes)
+                b = junta_vertical([q for q, _ in partes]) if all(q is not None for q, _ in partes) else None
+            else:
+                t = cams.t.get(c, 0)
+                b = cams.quadro(c)
             if b is None or time.time() - t > 2.0:
                 r = {"erro": f"sem imagem recente da câmera '{c}' (há {time.time() - t:.0f} s; chegando: {sorted(cams.jpg)})"}
                 print(f"[ER-1] {r['erro']}", flush=True)
                 return r, None
             bgrs.append(b)
+        if recorte:
+            bgrs = [recorta(b, recorte) for b in bgrs]
         if escala != 1.0:   # imagem menor = menos tokens = o ER-1 disputa menos a GPU com o WLA (02/10)
             bgrs = [cv2.resize(b, None, fx=escala, fy=escala, interpolation=cv2.INTER_AREA) for b in bgrs]
         rgbs = [b if a.rgb else cv2.cvtColor(b, cv2.COLOR_BGR2RGB) for b in bgrs]
@@ -132,8 +181,8 @@ def main():
                  + [{"type": "text", "text": texto}]}]
         return msgs, bgr
 
-    def pergunta(q, cam, livre, max_tokens=120, escala=1.0, lora=None):
-        msgs, bgr = monta(q, cam, livre, escala)
+    def pergunta(q, cam, livre, max_tokens=120, escala=1.0, lora=None, img=None, recorte=None):
+        msgs, bgr = monta(q, cam, livre, escala, img, recorte)
         if bgr is None and isinstance(msgs, dict):
             return msgs
         with trava:
@@ -141,7 +190,7 @@ def main():
                                                return_tensors="pt").to(modelo.device)
             tq = time.perf_counter()
             with torch.inference_mode():
-                usa = (not livre) if lora is None else lora      # padrão: adaptador só nas perguntas sim/não
+                usa = ((not livre) or a.lora_livre) if lora is None else lora   # padrão: adaptador só no sim/não
                 with (contextlib.nullcontext() if usa else sem_lora()):
                     saida = modelo.generate(**entrada, max_new_tokens=8 if not livre else max_tokens, do_sample=False)
             ms = round((time.perf_counter() - tq) * 1000)
@@ -149,11 +198,12 @@ def main():
             estado["n"] += 1
             n = estado["n"]
         m = re.search(r"\b(yes|no)\b", cru.lower())
-        r = {"pergunta": q, "camera": cam, "resposta": m.group(1) if m else cru, "sim": (m.group(1) == "yes") if m else None,
+        r = {"pergunta": q, "camera": img or cam, "recorte": recorte, "resposta": m.group(1) if m else cru, "sim": (m.group(1) == "yes") if m else None,
              "ms": ms, "cru": cru, "hora": time.strftime("%H:%M:%S")}
         if bgr is not None:
             img = pasta / f"{n:04d}.jpg"
-            cv2.imwrite(str(img), bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            # 11/11: salva com as cores de verdade (com --rgb o quadro está em RGB e a foto saía com o laranja AZUL)
+            cv2.imwrite(str(img), bgr[:, :, ::-1] if a.rgb else bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
             r["imagem"] = str(img)
             estado["ultima"] = img
         (pasta / f"{n:04d}.json").write_text(json.dumps(r, ensure_ascii=False, indent=1))
@@ -176,7 +226,7 @@ def main():
 
             def gera():
                 try:
-                    with torch.inference_mode(), sem_lora():
+                    with torch.inference_mode(), (contextlib.nullcontext() if a.lora_livre else sem_lora()):
                         modelo.generate(**entrada, max_new_tokens=max_tokens, do_sample=False, streamer=st)
                 except Exception as e:  # noqa: BLE001
                     erro.append(repr(e))
@@ -227,7 +277,8 @@ def main():
             if u.path == "/pergunta" and qs.get("q"):
                 r = pergunta(qs["q"][0], qs.get("cam", ["head_stereo_left"])[0], qs.get("livre", ["0"])[0] == "1",
                              int(qs.get("max", ["120"])[0]), float(qs.get("escala", ["1"])[0]),
-                             {"1": True, "0": False}.get(qs.get("lora", [""])[0]))
+                             {"1": True, "0": False}.get(qs.get("lora", [""])[0]), qs.get("img", [None])[0],
+                             tuple(float(v) for v in qs["recorte"][0].split(",")) if qs.get("recorte", [""])[0] else None)
                 return self._manda(json.dumps(r, ensure_ascii=False).encode(), "application/json")
             if u.path == "/pergunta_stream" and qs.get("q"):
                 self.send_response(200)
@@ -242,9 +293,11 @@ def main():
             if u.path == "/traduz" and qs.get("t"):
                 return self._manda(json.dumps(traduz(qs["t"][0]), ensure_ascii=False).encode(), "application/json")
             if u.path.startswith("/camera/") and u.path.endswith(".jpg"):   # 28/10: a câmera sem o executor do WLA
-                nome = u.path[8:-4]
-                img = cams.quadro(nome)
-                if img is None or time.time() - cams.t.get(nome, 0) > 2:
+                nome = urllib.parse.unquote(u.path[8:-4])
+                nomes = nome.split("+")   # 11/11: a+b = as duas juntas
+                qs_ = [cams.quadro(x) for x in nomes]
+                img = None if any(q is None for q in qs_) else (qs_[0] if len(qs_) == 1 else junta_vertical(qs_))
+                if img is None or time.time() - min(cams.t.get(x, 0) for x in nomes) > 2:
                     return self._manda(b"sem imagem", "text/plain", 404)
                 # o servidor de câmeras manda RGB (por isso o --rgb); o JPEG do navegador quer BGR (caneca amarela
                 # saía azul sem a troca)

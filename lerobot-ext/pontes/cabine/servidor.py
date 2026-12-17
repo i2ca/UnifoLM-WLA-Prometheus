@@ -50,6 +50,7 @@ LIMITE = b"--quadro"
 ESTATICO = Path(__file__).resolve().parent / "static"
 ATENCAO_PORTA = 8602   # servidor_wla_dex3.py --atencao 1
 MAPA_PORTA = 8603      # 03/11: wla/mapa_ocupacao.py (o lidar da cabeça)
+SALA_PORTA = 8605      # 09/11: wla/mapa_sala.py (nvblox + FAST-LIO2: o mapa da sala)
 ROBO = Path(__file__).resolve().parents[2] / "assets" / "g1"   # URDF + malhas do G1 (o mesmo do fk_g1.py)
 
 
@@ -250,6 +251,14 @@ class _Handler(BaseHTTPRequestHandler):
             return self._binario(dado, "image/jpeg")
         if caminho.startswith("/camera/") and caminho.endswith(".mjpg"):
             return self._stream(caminho[len("/camera/"):-len(".mjpg")])
+        if caminho in ("/sala.json", "/sala_pose.json", "/sala_limpa"):   # 09/11: o mapa da sala
+            try:
+                import urllib.request
+                rota = "/limpa" if caminho == "/sala_limpa" else caminho
+                return self._binario(urllib.request.urlopen(f"http://127.0.0.1:{SALA_PORTA}{rota}", timeout=3).read(),
+                                     "application/json")
+            except Exception:  # noqa: BLE001
+                return self._texto(json.dumps({"pronto": False}), "application/json")
         if caminho in ("/atencao.json", "/profundidade.json", "/mapa.json", "/vivo_mapa.json"):   # 03/11: repassa
             try:
                 import urllib.request
@@ -272,7 +281,8 @@ class _Handler(BaseHTTPRequestHandler):
             arq = ESTATICO / nome
             if not arq.is_file():
                 return self._erro(404, "não existe")
-            tipo = "text/javascript" if nome.endswith(".js") else "application/octet-stream"
+            tipo = {".js": "text/javascript", ".jpg": "image/jpeg", ".png": "image/png"}.get(arq.suffix,
+                                                                                            "application/octet-stream")
             return self._binario(arq.read_bytes(), tipo, cache=0 if nome == "mapa3d.js" else 86400)   # o nosso muda
         return self._erro(404, "não existe")
 
@@ -405,6 +415,13 @@ PAGINA = """<!doctype html>
   .volta { background:#22314f; border-color:#3c5a8a } #atalhos { display:flex; gap:6px; flex-wrap:wrap }
   main { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:14px; padding:14px 16px }
   @media (max-width:1100px) { main { grid-template-columns:1fr } }
+  /* 09/11: tela larga = cada coluna rola SOZINHA (a câmera fica na tela enquanto a outra coluna desce até a atenção) */
+  @media (min-width:1101px) {
+    body { height:100vh; display:flex; flex-direction:column; overflow:hidden }
+    header { flex:none } main { flex:1; min-height:0 }
+    .col { overflow-y:auto; overscroll-behavior:contain; padding-right:6px; scrollbar-width:thin; scrollbar-color:var(--borda) transparent }
+    .col::-webkit-scrollbar { width:8px } .col::-webkit-scrollbar-thumb { background:var(--borda); border-radius:4px }
+  }
   .col { display:flex; flex-direction:column; gap:14px; min-width:0 }
   .cartao { background:var(--cartao); border:1px solid var(--borda); border-radius:12px; padding:12px; min-width:0 }
   .cartao h2 { margin:0 0 10px; font-size:12.5px; letter-spacing:.06em; text-transform:uppercase; color:var(--fraco);
@@ -447,7 +464,7 @@ PAGINA = """<!doctype html>
     <select id="tarefas" title="tarefas que o WLA sabe" style="background:#0a0c10;color:var(--texto);border:1px solid var(--borda);border-radius:9px;padding:7px 8px;font:inherit">
       <option value="">— escolha uma tarefa —</option>
       <option value="Pick up the white mug.">pegar a caneca branca</option>
-      <option value="Place the white mug under the coffee strainer.">colocar a caneca embaixo do coador</option>
+      <option value="Place the white mug under the coffee dripper.">colocar a caneca embaixo do coador</option>
       <option value="Pick up the apple.">pegar a maçã</option>
       <option value="Pick up the apple and place it on the black X.">pegar a maçã e colocar no X</option>
     </select>
@@ -466,7 +483,11 @@ PAGINA = """<!doctype html>
       <h2>Câmera da cabeça — o que o WLA planeja <span class="sp"></span>
         <label><input type="checkbox" id="v_plano" checked> plano</label>
         <label><input type="checkbox" id="v_atn" checked> atenção</label>
-        <label><input type="checkbox" id="v_esq"> mão esq.</label></h2>
+        <label><input type="checkbox" id="v_esq"> mão esq.</label>
+        <label title="pontos sobre a foto para conferir se batem com a imagem">pontos
+          <select id="v_pontos" style="padding:1px 4px;font-size:12px"><option value="">não</option>
+            <option value="profundidade">profundidade</option><option value="lidar">lidar</option>
+            <option value="ambos">os dois</option></select></label></h2>
       <div id="camwrap"><div id="camvazia">aguardando a câmera…</div><img id="cam" alt=""><canvas id="sobre"></canvas></div>
       <div class="legenda">
         <span style="--c:var(--plano)">plano da mão direita (1 s)</span>
@@ -496,8 +517,11 @@ PAGINA = """<!doctype html>
   <div class="col">
     <section class="cartao">
       <h2>Mundo 3D — mãos, cintura e a cena <span class="sp"></span>
-        <label><input type="checkbox" id="v_nuvem" checked> profundidade (nuvem)</label>
-        <label><input type="checkbox" id="v_mapa" checked> mapa do lidar</label>
+        <label><input type="checkbox" id="v_nuvem" checked> nuvem da câmera (RGB)</label>
+        <label><input type="checkbox" id="v_mapa" checked> nuvem do lidar</label>
+        <label title="mapa de ocupação do lidar (em ajuste)"><input type="checkbox" id="v_cubos"> cubos (em ajuste)</label>
+        <label title="cápsulas laranja do modelo de colisão do corpo"><input type="checkbox" id="v_colisao"> colisão</label>
+        <label title="mapa 3D da sala: nvblox + FAST-LIO2 (lidar cinza, câmera colorida, rastro amarelo)"><input type="checkbox" id="v_sala" checked> sala</label>
         <span class="t">arraste p/ girar · roda p/ zoom</span></h2>
       <div id="mundo"></div>
       <div class="legenda">
@@ -506,6 +530,17 @@ PAGINA = """<!doctype html>
         <span style="--c:#37d39b">mesa (lidar)</span><span style="--c:#c08bff">tampo deduzido</span>
       </div>
       <div class="legenda" id="mapa_info" style="opacity:.8"></div>
+    </section>
+    <section class="cartao">
+      <h2>Tato das mãos (Dex3) <span class="sp"></span><span class="t" id="tato_meta"></span></h2>
+      <div id="tato_maos" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;max-width:400px">
+        <figure style="margin:0"><canvas id="tato_left" style="width:100%;aspect-ratio:730/740;border-radius:8px;background:#11141b"></canvas>
+          <figcaption class="t" id="tato_cap_left">mão esquerda</figcaption></figure>
+        <figure style="margin:0"><canvas id="tato_right" style="width:100%;aspect-ratio:730/740;border-radius:8px;background:#11141b"></canvas>
+          <figcaption class="t" id="tato_cap_right">mão direita</figcaption></figure>
+      </div>
+      <div id="tato_uso" class="t" style="margin-top:6px"></div>
+      <div class="t" style="margin-top:4px">kPa acima do repouso · azul = solto, vermelho = apertando · no título: a atenção do modelo no token de estado (onde o tato entra no v9)</div>
     </section>
     <section class="cartao">
       <h2>Atenção dos tokens (ao vivo) <span class="sp"></span><span class="t" id="atn_meta"></span></h2>
@@ -539,13 +574,29 @@ PAGINA = """<!doctype html>
   "three/examples/jsm/loaders/STLLoader.js": "./static/STLLoader.js",
   "three/examples/jsm/loaders/ColladaLoader.js": "./static/ColladaLoader.js" } }</script>
 <script type="module">
+// 04/11: TODO fetch com prazo (8 s). Sem isso um pedido pendurado (Wi-Fi piscando, PGX ocupada) prende uma das 6
+// conexoes que o navegador abre por servidor; com os lacos de 200 ms elas acabam e ate' a camera para -- era o
+// "parou de carregar, tem que recarregar a pagina".
+if (!window.__fetchComPrazo) {
+  window.__fetchComPrazo = true;
+  const _f0 = window.fetch.bind(window);
+  window.fetch = (u, o = {}) => {
+    if (o.signal) return _f0(u, o);
+    const ab = new AbortController(), t = setTimeout(() => ab.abort(), 8000);
+    return _f0(u, {...o, signal: ab.signal}).finally(() => clearTimeout(t));
+  };
+}
+// 04/11: um laco so' manda o proximo pedido quando o anterior voltou (nada de empilhar pedidos)
+const unico = f => { let ocupado = false; return async (...a) => { if (ocupado) return; ocupado = true; try { return await f(...a); } finally { ocupado = false; } }; };
+// 04/11: corrente de imagens (onload pede a proxima) com vigia: se um quadro ficou pendurado (sem load nem error), pede outro
+const vigiaImg = (img, liga, ms = 4000) => setInterval(() => { if (img.__t && Date.now() - img.__t > ms) liga(); }, 1500);
 import * as THREE from 'three';
 import { OrbitControls } from './static/OrbitControls.js';
 import URDFLoader from './static/URDFLoader.js';
-import { CamadaMapa, resumoMapa } from './static/mapa3d.js';
+import { CamadaMapa, CamadaSala, resumoMapa } from './static/mapa3d.js';
 
 const $ = id => document.getElementById(id);
-let E = {}, ATN = null;
+let E = {}, ATN = null, VIVO_MAPA = null;   // VIVO_MAPA: /vivo_mapa.json (juntas, tato, pontos da câmera)
 const CAM_PRINCIPAL = ['head_stereo_left', 'head_camera', 'head_left'];
 
 // ── tarefa e botões ────────────────────────────────────────────────
@@ -571,7 +622,8 @@ function chip(id, estado, texto) { const c = $(id); c.className = 'chip ' + esta
 // ── câmera principal + sobreposição ────────────────────────────────
 const img = $('cam'), sobre = $('sobre'), gctx = sobre.getContext('2d');
 let camNome = null;
-function liga() { if (camNome) img.src = 'quadro/' + camNome + '.jpg?t=' + Date.now(); }
+function liga() { if (camNome) { img.__t = Date.now(); img.src = 'quadro/' + camNome + '.jpg?t=' + img.__t; } }
+vigiaImg(img, liga);
 img.onload = () => { $('camvazia').style.display = 'none'; desenhaSobre(); setTimeout(liga, 66); };
 img.onerror = () => setTimeout(liga, 800);
 function cor_calor(v) {   // 0..1 -> azul, ciano, amarelo, vermelho
@@ -587,6 +639,27 @@ function calorCanvas(m) {   // grade da atenção -> canvas (gh x gw) com o mapa
   }
   g.putImageData(d, 0, 0); return c;
 }
+// 09/11: pontos da D435i (profundidade) e do lidar projetados na foto — conferir se batem com a imagem.
+// u, v vêm em pixels da cor crua 640x360; a câmera da cabeça mostra essa cor centrada em 640x480 (enquadramento largo).
+function b64arr(b64, Tipo) { const b = atob(b64), u8 = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u8[i] = b.charCodeAt(i); return new Tipo(u8.buffer); }
+function pontosNaFoto(g, ox, oy, w, h) {
+  const modo = $('v_pontos').value, P = VIVO_MAPA?.pontos_camera; if (!modo || !P) return;
+  const iw = img.naturalWidth, ih = img.naturalHeight, s = iw / P.w, offy = (ih - P.h * s) / 2;
+  for (const nome of modo === 'ambos' ? ['profundidade', 'lidar'] : [modo]) {
+    const d = P[nome]; if (!d) continue;
+    const uv = b64arr(d.uv_b64, Int16Array), z = b64arr(d.z_b64, Uint16Array);
+    const r = Math.max(1.5, w / 400) * (nome === 'lidar' ? 1.6 : 1);
+    for (let k = 0; k < z.length; k++) {
+      const x = ox + uv[2 * k] * s * w / iw, y = oy + (uv[2 * k + 1] * s + offy) * h / ih;
+      const [R, G, B] = cor_calor(Math.max(0, Math.min(1, (2.5 - z[k] / 1000) / 2.2)));   // perto = quente
+      if (nome === 'lidar') { g.strokeStyle = `rgb(${R},${G},${B})`; g.lineWidth = 1.2; g.beginPath(); g.arc(x, y, r, 0, 6.283); g.stroke(); }
+      else { g.fillStyle = `rgba(${R},${G},${B},0.8)`; g.fillRect(x - r / 2, y - r / 2, r, r); }
+    }
+  }
+}
+try { $('v_pontos').value = localStorage.getItem('cabine_pontos') || ''; } catch (_) {}
+$('v_pontos').onchange = () => { try { localStorage.setItem('cabine_pontos', $('v_pontos').value); } catch (_) {} };
+
 function desenhaSobre() {
   const r = sobre.getBoundingClientRect();
   if (sobre.width !== r.width * devicePixelRatio) { sobre.width = r.width * devicePixelRatio; sobre.height = r.height * devicePixelRatio; }
@@ -600,6 +673,7 @@ function desenhaSobre() {
     g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.globalAlpha = 0.85;
     g.drawImage(calorCanvas(ATN.mapas.head_left), ox, oy, w, h); g.globalAlpha = 1;
   }
+  pontosNaFoto(g, ox, oy, w, h);
   const p = E.plano, vivo = E.vivo; if (!$('v_plano').checked || !p || !p.maos) return;
   const sx = w / (p.img?.w || 640), sy = h / (p.img?.h || 480), P = (u) => [ox + u[0] * sx, oy + u[1] * sy];
   const cursor = vivo?.passo ?? 0;
@@ -645,8 +719,8 @@ function miniatura(nome) {
   if (vistas.has(nome)) return; vistas.add(nome);
   const f = document.createElement('figure'), i = document.createElement('img'), c = document.createElement('figcaption');
   miniImg[nome] = i;
-  const v = () => i.src = 'quadro/' + nome + '.jpg?t=' + Date.now();
-  i.onload = () => setTimeout(v, 150); i.onerror = () => setTimeout(v, 1500); v();
+  const v = () => { i.__t = Date.now(); i.src = 'quadro/' + nome + '.jpg?t=' + i.__t; };
+  i.onload = () => setTimeout(v, 150); i.onerror = () => setTimeout(v, 1500); vigiaImg(i, v); v();
   c.textContent = nome; f.append(i, c); $('thumbs').append(f);
 }
 
@@ -698,7 +772,7 @@ const nuvemGeo = new THREE.BufferGeometry();
 const nuvem = new THREE.Points(nuvemGeo, new THREE.PointsMaterial({size: 0.012, vertexColors: true, sizeAttenuation: true}));
 cena.add(nuvem);
 let nuvemT = 0, PROF = null;
-async function buscaNuvem() {
+const buscaNuvem = unico(async function () {
   // 03/11: com o mapa_ocupacao.py no ar, a nuvem é a da ZED CALIBRADA (distorção, disparidade, ~4 Hz) — ver buscaZed
   if (!$('v_nuvem').checked || mapa.zedT) { nuvem.visible = false; return; }
   try { PROF = await (await fetch('profundidade.json', {cache: 'no-store'})).json(); } catch (_) { PROF = null; }
@@ -712,22 +786,31 @@ async function buscaNuvem() {
     pos.push(R[0][0] * xc + R[0][1] * yc + R[0][2] * zc + t[0], R[1][0] * xc + R[1][1] * yc + R[1][2] * zc + t[1], R[2][0] * xc + R[2][1] * yc + R[2][2] * zc + t[2]);
     cor.push(PROF.cor[3 * k] / 255, PROF.cor[3 * k + 1] / 255, PROF.cor[3 * k + 2] / 255);
   }
+  nuvemGeo.dispose();   // 04/11: libera os buffers antigos da GPU (vazavam a cada 1,2 s)
   nuvemGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   nuvemGeo.setAttribute('color', new THREE.Float32BufferAttribute(cor, 3));
   nuvemGeo.computeBoundingSphere(); nuvem.visible = true;
   desenhaProf();
-}
+});
 $('v_nuvem').onchange = () => { nuvemT = 0; buscaNuvem(); };
 // 03/11: o MAPA DE OCUPAÇÃO do lidar (mapa_ocupacao.py na PGX); sem o executor, o G1 segue as juntas do mapa
 const mapa = new CamadaMapa(cena);
-async function buscaMapa() {
+// 09/11: o mapa da sala (nvblox + FAST-LIO2)
+const sala = new CamadaSala(cena);
+const buscaSala = unico(async function () { sala.ver = $('v_sala').checked; await sala.busca(); });
+setInterval(buscaSala, 2000); buscaSala();
+(async function poseSala() { sala.ver = $('v_sala').checked; await sala.buscaPose(); setTimeout(poseSala, 250); })();
+const buscaMapa = unico(async function () {
   mapa.visivel = $('v_mapa').checked; if (!$('v_mapa').checked) { $('mapa_info').textContent = ''; return; }
-  const D = await mapa.busca(); $('mapa_info').textContent = resumoMapa(D);
-}
+  const D = await mapa.busca(); $('mapa_info').textContent = resumoMapa(D) + ' · ' + sala.resumo();
+});
 $('v_mapa').onchange = buscaMapa; setInterval(buscaMapa, 1000);
+mapa.verColisao = $('v_colisao').checked; $('v_colisao').onchange = () => { mapa.verColisao = $('v_colisao').checked; };
+mapa.verCubos = $('v_cubos').checked; $('v_cubos').onchange = () => { mapa.verCubos = $('v_cubos').checked; mapa.t = 0; buscaMapa(); };
 async function buscaZed() {
   mapa.verZed = $('v_nuvem').checked;
-  const V = await mapa.buscaVivo();
+  let V = null; try { V = await mapa.buscaVivo(); } catch (_) {}
+  VIVO_MAPA = V;
   if (robo && V?.juntas && !(E.vivo?.juntas && Date.now() / 1000 - (E.vivo.t || 0) < 1))
     for (const [n, q] of Object.entries(V.juntas)) if (robo.joints[n]) robo.joints[n].setJointValue(q);
   setTimeout(buscaZed, 250);
@@ -785,7 +868,7 @@ function graficos() {
 
 // ── atenção ────────────────────────────────────────────────────────
 const CORES_PARTE = {'cabeça': '#4f9dff', 'profundidade': '#9b6bff', 'punho E': '#34c38f', 'punho D': '#2a9d6f', 'frase': '#ffd23f', 'estado': '#ff7b54', 'resto': '#3a4256'};
-async function buscaAtencao() {
+const buscaAtencao = unico(async function () {
   try {
     const r = await fetch('atencao.json', {cache: 'no-store'});
     ATN = await r.json();
@@ -812,7 +895,7 @@ async function buscaAtencao() {
   M.forEach((lin, i) => { g.fillStyle = '#8b93a7'; g.fillText(String(i + 1), 4 * d, y0 + i * ch + ch * 0.75);
     lin.forEach((v, j) => { const [R, G, B] = cor_calor(v / mxv); g.fillStyle = `rgb(${R},${G},${B})`; g.fillRect(x0 + j * cw + 1, y0 + i * ch + 1, cw - 2, ch - 2); }); });
   desenhaSobre(); mapasPorCamera();
-}
+});
 const PAPEL_CAM = {head_left: ['cabeça', 'head_stereo_left'], head_depth: ['profundidade', null],
                    cam_wrist_left: ['punho esquerdo', 'wrist_left'], cam_wrist_right: ['punho direito', 'wrist_right']};
 const fotos = {}, miniImg = {};
@@ -891,8 +974,62 @@ function simulacao(e) {
   }
 }
 
+// ── tato das mãos (09/11): a foto das almofadas da Dex3 (unitree.com/Dex3-1) com a pressão de cada uma ──
+const FOTO_TATO = new Image(); FOTO_TATO.src = 'static/dex3_tato.jpg';
+// centro de cada almofada na foto (fração), na ordem do SDK: polegar base/ponta, médio base/ponta,
+// indicador base/ponta, palma 1-3 (a foto é a mão DIREITA; a esquerda é o espelho)
+const ALMOFADAS = [[0.186, 0.339], [0.141, 0.134], [0.655, 0.592], [0.859, 0.720], [0.463, 0.765], [0.667, 0.893],
+                   [0.397, 0.470], [0.322, 0.536], [0.244, 0.608]];
+const NOMES_ALM = ['polegar base', 'polegar ponta', 'médio base', 'médio ponta', 'indicador base', 'indicador ponta',
+                   'palma 1', 'palma 2', 'palma 3'];
+function corTato(kpa) {   // 0 -> azul apagado, ~3 -> amarelo, >= 8 -> vermelho
+  const v = Math.max(0, Math.min(1, kpa / 8));
+  const [r, g, b] = v < 0.4 ? [40 + 400 * v, 120 + 250 * v, 255 - 300 * v] : [255, 220 - 280 * (v - 0.4), 60 - 60 * (v - 0.4)];
+  return [r | 0, Math.max(0, g) | 0, Math.max(0, b) | 0];
+}
+function desenhaTato() {
+  const fresco = E.vivo?.tato && Date.now() / 1000 - (E.vivo.t || 0) < 1.5;
+  const T = fresco ? E.vivo.tato : VIVO_MAPA?.tato;
+  const est = ATN?.partes?.estado, S = ATN?.tato_sens;
+  $('tato_meta').textContent = (T ? (fresco ? 'ao vivo (executor)' : 'ao vivo (mapa)') : 'sem dados das mãos')
+    + (est != null ? ` · atenção no estado/tato: ${(est * 100).toFixed(1)}%` : '');
+  // 09/11: o modelo USA o tato? (servidor: a mesma consulta com a pressão real x zerada, mesmo ruído)
+  const us = $('tato_uso');
+  if (!S || S.erro) us.innerHTML = S?.erro ? `medida do tato: erro (${S.erro})` : 'o modelo usa o tato? <i>esperando o servidor do WLA (v9) medir</i>';
+  else {
+    const idade = Math.round(Date.now() / 1000 - S.t), toque = Math.max(S.pressao.left, S.pressao.right) > 0.15;
+    const m = Math.max(S.mao_cm.left, S.mao_cm.right), d = Math.max(S.dedos.left, S.dedos.right);
+    const usa = m >= 0.5 || d >= 0.03, cor = !toque ? 'var(--fraco)' : usa ? 'var(--ok)' : 'var(--aviso)';
+    us.innerHTML = `<b style="color:${cor}">o modelo usa o tato? ${!toque ? 'sem contato agora' : usa ? 'SIM' : 'quase nada'}</b>`
+      + ` · tirar o tato muda a mão em ${S.mao_cm.left.toFixed(1)}/${S.mao_cm.right.toFixed(1)} cm (esq/dir) e os dedos em ${S.dedos.left.toFixed(2)}/${S.dedos.right.toFixed(2)}`
+      + ` · há ${idade} s (${S.ms} ms)`;
+  }
+  for (const lado of ['left', 'right']) {
+    const c = $('tato_' + lado); const g = prepara(c), W = c.width, H = c.height;
+    g.fillStyle = '#11141b'; g.fillRect(0, 0, W, H);
+    g.save(); if (lado === 'left') { g.translate(W, 0); g.scale(-1, 1); }
+    if (FOTO_TATO.complete && FOTO_TATO.naturalWidth) {   // em cinza: o azul da foto não pode parecer pressão
+      g.filter = 'grayscale(1) brightness(0.75)'; g.drawImage(FOTO_TATO, 0, 0, W, H); g.filter = 'none'; }
+    g.restore();
+    const v = T?.[lado]; let maior = -1, im = 0;
+    ALMOFADAS.forEach(([fx, fy], k) => {
+      const x = (lado === 'left' ? 1 - fx : fx) * W, y = fy * H, kpa = v ? v[k] : 0, [r, gg, b] = corTato(kpa);
+      const raio = W * (0.05 + 0.05 * Math.min(1, kpa / 8));
+      const gr = g.createRadialGradient(x, y, 0, x, y, raio * 1.8);
+      gr.addColorStop(0, `rgba(${r},${gg},${b},${v ? 0.95 : 0.25})`); gr.addColorStop(1, `rgba(${r},${gg},${b},0)`);
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, raio * 1.8, 0, 2 * Math.PI); g.fill();
+      if (v && kpa >= 0.3) { g.fillStyle = '#fff'; g.font = `${Math.round(W * 0.035)}px system-ui`; g.textAlign = 'center';
+        g.fillText(kpa.toFixed(1), x, y + W * 0.012); }
+      if (v && kpa > maior) { maior = kpa; im = k; }
+    });
+    const soma = v ? v.reduce((a, b) => a + b, 0) : 0;
+    $('tato_cap_' + lado).textContent = `mão ${lado === 'left' ? 'esquerda' : 'direita'}` +
+      (v ? ` · total ${soma.toFixed(1)} kPa${maior >= 0.3 ? ` · mais forte: ${NOMES_ALM[im]} (${maior.toFixed(1)})` : ' · solta'}` : ' · sem tato');
+  }
+}
+
 // ── laço ───────────────────────────────────────────────────────────
-async function tique() {
+const tique = unico(async function () {
   try {
     E = await (await fetch('estado.json', {cache: 'no-store'})).json();
     const cams = Object.keys(E.cameras || {});
@@ -904,9 +1041,9 @@ async function tique() {
     const ip = E.plano ? Date.now() / 1000 - E.plano.t : 1e9;
     chip('c_wla', ip < 3 ? 'on' : E.plano ? 'warn' : 'off', E.plano ? `WLA · ${E.plano.ms} ms${ip < 3 ? '' : ' · parado'}` : 'WLA · sem plano');
     chip('c_tarefa', E.tarefa ? 'on' : '', E.tarefa ? `tarefa: ${E.tarefa}` : 'sem tarefa (segurando)');
-    atalhos(E); falas(E); temps(E.vivo); detalhes(E); simulacao(E); atualiza3D(); graficos(); desenhaSobre();
+    atalhos(E); falas(E); temps(E.vivo); detalhes(E); simulacao(E); atualiza3D(); graficos(); desenhaSobre(); desenhaTato();
   } catch (_) { chip('c_cam', 'off', 'cabine sem resposta'); }
-}
+});
 tique(); setInterval(tique, 200); buscaAtencao(); setInterval(buscaAtencao, 700);
 </script>
 </html>

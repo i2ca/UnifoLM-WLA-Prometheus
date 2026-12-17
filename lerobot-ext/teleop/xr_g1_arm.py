@@ -118,6 +118,16 @@ class XRG1ArmConfig(TeleoperatorConfig):
 
     # HUD (travado/livre, gravação, tronco) desenhado sobre a visão da cabeça.
     show_hud: bool = True
+    # 04/11: pinça do GATILHO calibrada (polegar + o dedo das posições 5-6, o mesmo da pinça antiga, com as pontas se
+    # encontrando a ~8 mm, nas duas mãos). False = a pinça antiga.
+    pinca_calibrada: bool = True
+    # quanto a pinça fecha ALÉM do encontro das pontas (os dedos são "mola", kp 0,3): 1.0 = só encosta (não fecha), 1.4 =
+    # encosta e aperta de leve. Se ainda não fechar, suba para 1.6; se apertar demais, desça.
+    pinca_aperto: float = 1.4
+    # 04/11: 2a linha do HUD com o estado do ROBO (bateria, temperaturas, panico, pressao das maos), lida do painel de
+    # diagnostico que roda no robo (painel_diagnostico.py, http://<img_server_ip>:<status_port>/estado.json). So' le.
+    show_robot_status: bool = True
+    status_port: int = 8095
 
     # ── Câmera de pulso dentro do headset ─────────────────────────────────
     # Painel extra que ANCORA NA MÃO do operador: você olha para a sua própria
@@ -129,6 +139,14 @@ class XRG1ArmConfig(TeleoperatorConfig):
     show_wrist_cam: bool = False
     wrist_img_port: int = 5556
     wrist_cam_name: str = "right_wrist_camera"
+    # 12/11: uma SEGUNDA câmera no mesmo painel que segue a mão, à direita da do punho (ex.: "head_panoramica",
+    # a câmera de cima da cabeça). Tem de vir na mesma mensagem da do punho (mesma porta). "" = só o punho.
+    wrist_cam_extra: str = ""
+    # 13/11: a extra agora é um painel PRÓPRIO logo ACIMA do painel do punho (antes ficava ao lado, no mesmo quadro);
+    # `wrist_cam_left` = câmera do punho ESQUERDO num painel que segue a mão esquerda (ex.: "wrist_left"; "" = sem);
+    # `paineis_opacidade` = transparência dos painéis das mãos (1 = opaco), para não taparem a câmera da cabeça.
+    wrist_cam_left: str = ""
+    paineis_opacidade: float = 0.75
     # Mão que o painel segue. A câmera está no pulso DIREITO do robô, então o
     # natural é seguir a mão direita do operador.
     wrist_cam_side: str = "right"
@@ -551,6 +569,8 @@ class XRG1Arm(Teleoperator):
             wrist_cam_side=self.config.wrist_cam_side,
             wrist_cam_size=self.config.wrist_cam_size,
             wrist_cam_offset=self.config.wrist_cam_offset,
+            wrist_cam_opacity=self.config.paineis_opacidade,
+            paineis_extra=self._paineis_extra(),
             head_cam_size=self.config.head_cam_size,
             head_cam_distance=self.config.head_cam_distance,
             cert_file=cert_file,
@@ -582,6 +602,13 @@ class XRG1Arm(Teleoperator):
             # Inicia uma thread em background para receber as imagens
             self.video_thread = threading.Thread(target=self._receive_video_feed, daemon=True)
             self.video_thread.start()
+
+            # 04/11: estado do robo para o HUD (bateria etc.), numa thread propria: um painel lento ou fora do ar
+            # nunca segura o video.
+            if self.config.show_hud and self.config.show_robot_status:
+                self._robot_status = None
+                self.status_thread = threading.Thread(target=self._robot_status_loop, daemon=True)
+                self.status_thread.start()
 
             # Feed da câmera de pulso: outro servidor, outra porta, outra thread.
             # Separado de propósito — se a RealSense do pulso não estiver
@@ -707,6 +734,12 @@ class XRG1Arm(Teleoperator):
         (tw, th), _ = cv2.getTextSize(texto, fonte, escala, espessura)
         pad_x, alt = 16, 46
         larg = tw + 2 * pad_x
+        # 04/11: quebra de linha -- se a pilula nao cabe ate' o limite da linha (a barra do TRONCO fica no canto
+        # direito), ela e as seguintes descem uma linha. _hud_y_extra acumula as quebras do quadro.
+        y += getattr(self, "_hud_y_extra", 0)
+        if x > 24 and x + larg > getattr(self, "_hud_limite", 1e9):
+            self._hud_y_extra = getattr(self, "_hud_y_extra", 0) + alt + 10
+            x, y = 24, y + alt + 10
         p1, p2 = (x, y), (x + larg, y + alt)
 
         # Fundo semitransparente: o operador precisa ver a cena ATRÁS do HUD.
@@ -719,6 +752,71 @@ class XRG1Arm(Teleoperator):
                     (15, 15, 20) if preenchido else cor, espessura, cv2.LINE_AA)
         return x + larg + 10
 
+    def _robot_status_loop(self) -> None:
+        """04/11: le o painel de diagnostico do robo (~1 Hz) e guarda um resumo para o HUD."""
+        import json
+        import urllib.request
+        base = f"http://{self.config.img_server_ip}:{self.config.status_port}"
+        while self._is_connected:
+            t0 = time.time()
+            try:
+                with urllib.request.urlopen(base + "/estado.json", timeout=1.5) as r:
+                    e = json.loads(r.read())
+                st = {"t": time.time()}
+                b = e.get("bateria") or {}
+                if b:
+                    st["soc"], st["tensao"], st["corrente"] = b.get("soc"), b.get("tensao_v"), b.get("corrente_a")
+                c = e.get("corpo") or {}
+                js = c.get("juntas") or []
+                if js:
+                    quente = max(js, key=lambda j: max(j.get("temp") or [0]))
+                    st["motor_c"], st["motor_nome"] = max(quente.get("temp") or [0]), quente.get("nome", "?")
+                maos = [j for lado in ("mao_left", "mao_right") for j in ((e.get(lado) or {}).get("juntas") or [])]
+                if maos:
+                    st["mao_c"] = max(max(j.get("temp") or [0]) for j in maos)
+                temps = ((e.get("jetson") or {}).get("temperaturas") or {})
+                if temps:
+                    st["jetson_c"] = max(temps.values())
+                pan = e.get("panico")
+                st["panico"] = None if not pan else bool(pan.get("panico"))
+                try:
+                    with urllib.request.urlopen(base + "/pressao.json", timeout=1.0) as r:
+                        pr = json.loads(r.read())
+                    st["kpa"] = {lado: (m or {}).get("total_kpa") for lado, m in (pr.get("maos") or {}).items()}
+                except Exception:
+                    pass
+                self._robot_status = st
+            except Exception:
+                pass   # painel fora do ar: o HUD mostra "SEM STATUS" quando o ultimo ficar velho
+            time.sleep(max(0.2, 1.0 - (time.time() - t0)))
+
+    def _draw_robot_status(self, img, y) -> None:
+        """04/11: 2a linha do HUD -- bateria, panico, motor mais quente, maos, Jetson e pressao das Dex3."""
+        st = getattr(self, "_robot_status", None)
+        x = 24
+        if not st or time.time() - st.get("t", 0) > 5.0:
+            self._hud_badge(img, x, y, f"ROBO SEM STATUS (painel :{self.config.status_port})", self._HUD_CINZA)
+            return
+        tcor = lambda t: self._HUD_VERMELHO if t >= 75 else self._HUD_AMARELO if t >= 60 else self._HUD_BRANCO
+        soc = st.get("soc")
+        if soc is not None:
+            cor = self._HUD_VERDE if soc > 40 else self._HUD_AMARELO if soc > 20 else self._HUD_VERMELHO
+            carregando = (st.get("corrente") or 0) > 0.5
+            x = self._hud_badge(img, x, y, f"BAT {soc}%  {st.get('tensao') or 0:.1f}V" + ("  +" if carregando else ""),
+                                cor, preenchido=soc <= 20)
+        if st.get("panico") is True:
+            x = self._hud_badge(img, x, y, "PANICO - REARMAR", self._HUD_VERMELHO, preenchido=True)
+        if "motor_c" in st:
+            x = self._hud_badge(img, x, y, f"MOTOR {st['motor_c']:.0f}C {st['motor_nome']}", tcor(st["motor_c"]))
+        if "mao_c" in st:
+            x = self._hud_badge(img, x, y, f"MAOS {st['mao_c']:.0f}C", tcor(st["mao_c"]))
+        if "jetson_c" in st:
+            x = self._hud_badge(img, x, y, f"JETSON {st['jetson_c']:.0f}C", tcor(st["jetson_c"]))
+        kpa = st.get("kpa") or {}
+        if any(v is not None for v in kpa.values()):
+            txt = "TATO " + "  ".join(f"{'E' if l == 'left' else 'D'} {v:.0f}kPa" for l, v in sorted(kpa.items()) if v is not None)
+            x = self._hud_badge(img, x, y, txt, self._HUD_BRANCO)
+
     def _draw_hud(self, img) -> None:
         """Desenha o estado da teleoperação por cima da visão da cabeça.
 
@@ -728,6 +826,7 @@ class XRG1Arm(Teleoperator):
         """
         h, w = img.shape[:2]
         x, y = 24, 20
+        self._hud_y_extra, self._hud_limite = 0, w - 280   # 280 = a barra do TRONCO no canto superior direito
 
         # 1) Travado / livre — é o que decide se o robô obedece ao VR.
         if self.controller_enabled:
@@ -741,7 +840,11 @@ class XRG1Arm(Teleoperator):
         main_mod = sys.modules.get("__main__")
         gravando = getattr(main_mod, "global_events", None) is not None
         pausado = bool(getattr(main_mod, "robot_paused", False))
-        if gravando:
+        hg0 = getattr(main_mod, "hud_gravacao", None) if gravando else None
+        if gravando and hg0 and hg0.get("fase") == "espera":
+            # 04/11: o script subiu mas ainda nao esta gravando (espera o A)
+            x = self._hud_badge(img, x, y, "REC  AGUARDANDO A", self._HUD_AMARELO)
+        elif gravando:
             if pausado:
                 x = self._hud_badge(img, x, y, "REC  PAUSA", self._HUD_AMARELO)
             else:
@@ -760,12 +863,25 @@ class XRG1Arm(Teleoperator):
             if hg.get("fase") == "arrumar":
                 txt += "  |  ARRUMAR"
             x = self._hud_badge(img, x, y, txt, self._HUD_BRANCO)
+            # 04/11: --posicoes=13x5 no init_lerobot_record_v2.py -> em qual posicao/pegada esta' o PROXIMO salvo
+            pos = hg.get("posicoes")
+            if pos:
+                n_pos, por_pos = pos
+                feitos = hg["salvos"]
+                if feitos >= n_pos * por_pos:
+                    x = self._hud_badge(img, x, y, f"TODAS AS {n_pos} POSICOES FEITAS", self._HUD_VERDE, preenchido=True)
+                else:
+                    x = self._hud_badge(img, x, y, f"POS {feitos // por_pos + 1}/{n_pos}  PEG {feitos % por_pos + 1}/{por_pos}",
+                                        self._HUD_AMARELO if feitos % por_pos == 0 else self._HUD_BRANCO,
+                                        preenchido=feitos % por_pos == 0)
         aviso, cor = None, None
         if hg and hg.get("aviso") and (hg.get("fase") == "salvando" or time.time() - hg.get("t_aviso", 0) < 3.0):
             aviso = hg["aviso"]
             cor = {"verde": self._HUD_VERDE, "vermelho": self._HUD_VERMELHO}.get(hg.get("cor"), self._HUD_AMARELO)
         elif hg and hg.get("fase") == "arrumar":
             aviso, cor = "ARRUME A CENA  -  A = PROXIMO EPISODIO", self._HUD_AMARELO
+        elif hg and hg.get("fase") == "espera":
+            aviso, cor = "PRONTO, SEM GRAVAR  -  A = COMECAR", self._HUD_AMARELO
         if aviso:
             fonte, escala, espessura = cv2.FONT_HERSHEY_DUPLEX, 1.3, 2
             (tw, th), _ = cv2.getTextSize(aviso, fonte, escala, espessura)
@@ -797,6 +913,12 @@ class XRG1Arm(Teleoperator):
         px = max(bx + 3, min(bx + bw - 3, px))
         cv2.circle(img, (px, by + bh // 2), 7, self._HUD_VERDE, -1)
 
+        # 5b) 04/11: estado do robo na 2a linha (bateria, panico, temperaturas, pressao).
+        if self.config.show_robot_status:
+            self._hud_limite = w - 24
+            self._draw_robot_status(img, y + 56)
+        self._hud_y_extra, self._hud_limite = 0, 1e9
+
         # 6) Contagem regressiva de estabilização, no centro.
         if self.vr_started and not self.countdown_done and self.start_time is not None:
             restante = max(0, 3 - int(time.time() - self.start_time))
@@ -808,6 +930,22 @@ class XRG1Arm(Teleoperator):
             cv2.rectangle(overlay, (cx - 26, cy - th - 20), (cx + tw + 26, cy + 22), (20, 22, 28), -1)
             cv2.addWeighted(overlay, 0.6, img, 0.4, 0, img)
             cv2.putText(img, texto, (cx, cy), fonte, escala, self._HUD_AMARELO, espessura, cv2.LINE_AA)
+
+    def _paineis_extra(self):
+        """13/11: câmera de cima da cabeça EM CIMA do painel do punho direito; punho esquerdo na mão esquerda."""
+        if not (self.config.show_wrist_cam and self.config.zmq):
+            return []
+        S, (ox, oy, oz) = self.config.wrist_cam_size, tuple(self.config.wrist_cam_offset)
+        a = self.config.paineis_opacidade
+        P = []
+        if self.config.wrist_cam_extra:
+            h = S * 0.9                                # 16:9, um pouco mais baixo que o do punho
+            P.append({"nome": "cima", "lado": self.config.wrist_cam_side, "forma": (224, 398, 3), "altura": h,
+                      "offset": (ox, oy + S / 2 + h / 2 + 0.006, oz), "opacidade": a})
+        if self.config.wrist_cam_left:
+            P.append({"nome": "punho_esq", "lado": "left" if self.config.wrist_cam_side == "right" else "right",
+                      "forma": (224, 224, 3), "altura": S, "offset": (ox, oy, oz), "opacidade": a})
+        return P
 
     def _receive_wrist_feed(self):
         """Recebe a câmera de pulso e joga no painel que segue a mão no VR.
@@ -834,6 +972,15 @@ class XRG1Arm(Teleoperator):
                     img_data = images[keys[0]]
 
                 img = ImageUtils.decode_image(img_data) if isinstance(img_data, str) else img_data
+                # 13/11: a câmera de cima e a do punho esquerdo vão para os painéis PRÓPRIOS (acima do punho direito /
+                # na mão esquerda); vêm na mesma mensagem da 5555
+                for chave, painel in ((self.config.wrist_cam_extra, "cima"), (self.config.wrist_cam_left, "punho_esq")):
+                    if not chave:
+                        continue
+                    ex = images.get(chave)
+                    ex = ImageUtils.decode_image(ex) if isinstance(ex, str) else ex
+                    if isinstance(ex, np.ndarray):
+                        self.tv_wrapper.render_painel_to_xr(painel, ex)
                 if img is not None and isinstance(img, np.ndarray):
                     self.tv_wrapper.render_wrist_to_xr(img)
                     if self.dashboard is not None:
@@ -1420,48 +1567,68 @@ class XRG1Arm(Teleoperator):
                 right_hand_q = right_squeeze * RIGHT_TARGET
 
                 # =========================
-                # PINÇA E ROTAÇÃO (AJUSTE FINO)
+                # PINÇA NO GATILHO (04/11, calibrada pela cinemática da mão no URDF)
                 # =========================
-                PINCH_FORCE = 2.0
-                PINCH_OFFSET = 0.2
-                PINCH_OFFSET2 = 0.1
+                # Antes: o gatilho somava valores fixos nas posições 5-6 (o dedo certo) e girava o polegar -0,5, mas o
+                # dedo ia além do fim de curso (2,2 rad > 1,57) e as pontas não se encontravam. Agora o gatilho leva as
+                # duas mãos, de 0 até 1, para a pinça do polegar com o MESMO dedo (posições 5-6) em que as pontas ficam a ~8 mm uma da outra (a
+                # espessura das almofadas), com as juntas longe dos fins de curso (otimização sobre as malhas STL).
+                # O outro dedo (posições 3-4) fica esticado, fora do caminho.
+                # Posições: [polegar 0, 1, 2, outro dedo 0, 1, dedo da pinça 0, 1] nas duas mãos.
+                if getattr(self.config, "pinca_calibrada", True):
+                    PINCA_ESQ = np.array([-0.294, 0.337, 0.896, 0.0, 0.0, -0.961, -1.022])
+                    # 05/11 (recalculado): na DIREITA o dedo da pinça é o das posições 5-6 (o mesmo que a pinça antiga
+                    # fechava, confirmado pelo operador) = right_hand_middle do URDF, pela ordem do SDK (Dex3_1_Right).
+                    # A versão de 04/11 só tinha movido os ângulos do dedo de 3-4 para 5-6, com o polegar ainda mirando
+                    # o outro dedo (pontas a 30 mm). Agora o polegar (thumb0 > 0) mira o dedo 5-6: pontas a ~8 mm.
+                    PINCA_DIR = np.array([0.248, -0.365, -1.109, 0.0, 0.0, 1.003, 1.079])
+                    # 12/11: a pinça CALIBRADA NO APP (Studio > Pinça) vale no lugar das de cima. Lida UMA vez, ao
+                    # começar: ~/.config/LCAD/pinca_dex3.json {"left": [7], "right": [7], "aperto": k}
+                    if not hasattr(self, "_pinca_app"):
+                        self._pinca_app = None
+                        try:
+                            import json as _json
+                            import os as _os
+                            _arq = _os.path.expanduser("~/.config/LCAD/pinca_dex3.json")
+                            if _os.path.exists(_arq):
+                                _d = _json.load(open(_arq))
+                                if len(_d.get("left", [])) == 7 and len(_d.get("right", [])) == 7:
+                                    self._pinca_app = (np.array(_d["left"], float), np.array(_d["right"], float),
+                                                       float(_d.get("aperto", getattr(self.config, "pinca_aperto", 1.4))))
+                                    print(f"🤏 pinça calibrada no app ({_arq}, salva em {_d.get('salvo', '?')}): "
+                                          f"aperto {self._pinca_app[2]}", flush=True)
+                        except Exception as _e:  # noqa: BLE001
+                            print(f"⚠️  não li a pinça do app ({_e}): uso a padrão", flush=True)
+                    if self._pinca_app is not None:
+                        PINCA_ESQ, PINCA_DIR = self._pinca_app[0].copy(), self._pinca_app[1].copy()
+                    # 04/11: com os dedos em kp 0,3 (mola) o motor para ANTES do ângulo pedido -- pedir o ponto exato do
+                    # encontro das pontas deixava a pinça aberta. O giro do polegar (thumb0, que decide PARA ONDE ele
+                    # aponta) fica exato; o fechamento (thumb1/2 e o dedo) é pedido `pinca_aperto` vezes além do encontro,
+                    # para as pontas se tocarem e apertarem de leve (o limite físico abaixo continua valendo).
+                    k = float(getattr(self.config, "pinca_aperto", 1.4))
+                    if self._pinca_app is not None:
+                        k = self._pinca_app[2]
+                    PINCA_ESQ = PINCA_ESQ * np.array([1.0, k, k, 1.0, 1.0, k, k])
+                    PINCA_DIR = PINCA_DIR * np.array([1.0, k, k, 1.0, 1.0, k, k])
+                    left_hand_q = left_hand_q * (1.0 - left_trigger) + PINCA_ESQ * left_trigger \
+                        if left_squeeze < 0.05 else left_hand_q + PINCA_ESQ * left_trigger
+                    right_hand_q = right_hand_q * (1.0 - right_trigger) + PINCA_DIR * right_trigger \
+                        if right_squeeze < 0.05 else right_hand_q + PINCA_DIR * right_trigger
+                else:
+                    # a pinça antiga (pinca_calibrada: false no yaml)
+                    left_hand_q[5] += -2.2 * left_trigger; right_hand_q[5] += 2.2 * right_trigger
+                    left_hand_q[6] += -2.1 * left_trigger; right_hand_q[6] += 2.1 * right_trigger
+                    left_hand_q[0] += -0.5 * left_trigger; right_hand_q[0] += -0.5 * right_trigger
+                    left_hand_q[1] += 0.8 * left_trigger; left_hand_q[2] += 0.8 * left_trigger
+                    right_hand_q[1] -= 0.8 * right_trigger; right_hand_q[2] -= 0.8 * right_trigger
 
-                LEFT_INDEX_ID  = 5   
-                RIGHT_INDEX_ID = 5
-   
-
-                # Aplica movimento do indicador
-                left_hand_q[5]   += -PINCH_FORCE * left_trigger
-                right_hand_q[5] +=  PINCH_FORCE * right_trigger
-
-                # Offset fixo
-                left_hand_q[5]   += -PINCH_OFFSET * left_trigger
-                right_hand_q[5] +=  PINCH_OFFSET * right_trigger
-
-                # Aplica movimento do indicador
-                left_hand_q[6]   += -PINCH_FORCE * left_trigger
-                right_hand_q[6] +=  PINCH_FORCE * right_trigger
-
-                # Offset fixo
-                left_hand_q[6]   += -PINCH_OFFSET2 * left_trigger
-                right_hand_q[6] +=  PINCH_OFFSET2 * right_trigger    
-
-                # ROTAÇÃO DO POLEGAR
-                # Nota: Inverti o sinal da mão direita para +0.5, pois mãos costumam ser espelhadas.
-                # Se a mão direita passar a girar para o lado errado, pode voltar para -0.5.
-                left_hand_q[0]  += -0.5 * left_trigger
-                right_hand_q[0] +=  -0.5 * right_trigger 
-
-                # CURVATURA EXTRA
-                #left_hand_q[5]   += -0.5 * left_trigger
-                #right_hand_q[5] +=  -0.5 * right_trigger 
-
-                # Polegar acompanha pinça
-                left_hand_q[1] += 0.8 * left_trigger
-                left_hand_q[2] += 0.8 * left_trigger
-
-                right_hand_q[1] -= 0.8 * right_trigger 
-                right_hand_q[2] -= 0.8 * right_trigger
+                # Limites físicos de cada junta (URDF g1_body29_hand14): nada de mandar o dedo além do curso
+                LIM_ESQ = (np.array([-1.047, -0.724, 0.0, -1.571, -1.745, -1.571, -1.745]),
+                           np.array([1.047, 1.047, 1.745, 0.0, 0.0, 0.0, 0.0]))
+                LIM_DIR = (np.array([-1.047, -1.047, -1.745, 0.0, 0.0, 0.0, 0.0]),
+                           np.array([1.047, 0.724, 0.0, 1.571, 1.745, 1.571, 1.745]))
+                left_hand_q = np.clip(left_hand_q, *LIM_ESQ)
+                right_hand_q = np.clip(right_hand_q, *LIM_DIR)
 
                 # =========================
                 # APLICAÇÃO FINAL

@@ -42,6 +42,27 @@ import zmq
 from scipy.spatial.transform import Rotation
 
 AQUI = Path(__file__).resolve().parent
+# 11/11 (v10b, ER-1 comandando por PASSOS): o "terminou?" de um passo é uma pergunta VISUAL simples (pergunta, resposta
+# esperada). Com a frase do passo dentro de "Has the robot completed this task?" o ER-1 v2 dizia "no" até com a caneca
+# na mão; com estas ele acerta antes/depois (testado nas imagens da rodada das 14h50).
+TERMINOU_PASSO = {
+    "Pick up the white mug: move your right hand next to the mug with the fingers open.":
+        ("Is the robot hand touching or next to the white mug?", "yes"),
+    "Pick up the white mug: close your three fingers around the mug.":
+        ("Is the robot hand holding the white mug right now?", "yes"),
+    "Pick up the white mug: lift the mug slowly.":
+        ("Is the white mug lifted off the table by the robot hand?", "yes"),
+    "Pick up the white mug: lower the mug slowly back onto the table.":
+        ("Is the white mug lifted off the table by the robot hand?", "no"),
+    "Pick up the white mug: open your fingers and release the mug.":
+        ("Is the robot hand holding the white mug right now?", "no"),
+    "Turn on the electric kettle: move your right hand up to the top of the kettle handle.":
+        ("Is the robot hand touching the top of the electric kettle handle?", "yes"),
+    "Turn on the electric kettle: extend one finger and press the power switch on top of the kettle handle.":
+        ("Is the robot finger pressing the switch on top of the electric kettle handle?", "yes"),
+    "Turn on the electric kettle: move your right hand away from the kettle.":
+        ("Is the robot hand touching the electric kettle?", "no"),
+}
 sys.path.insert(0, str(AQUI))
 sys.path.insert(0, str(AQUI.parent / "robo_g1"))   # teste_cotovelo (ponte/arm_sdk); no prometheus-vla era groot_n17/
 import sombra_wla as sw  # noqa: E402  (carrega o servidor oficial do WLA e a cabine)
@@ -292,6 +313,14 @@ def main():
     ap.add_argument("--gravar", default=str(Path.home() / "wla_real_runs"),
                     help="pasta onde cada rodada grava imagens + estado + resposta da IA por consulta ('' desliga)")
     ap.add_argument("--tempo-pose", type=float, default=10.0)
+    ap.add_argument("--segura-fechada", type=float, default=2.0,
+                    help="03/12: no PEGAR, depois que o modelo manda fechar, a mão fica fechada (e o braço parado se o "
+                         "trecho novo mandar abrir) por este tempo — o v15 alternava fechar/abrir a cada consulta. 0 = desliga")
+    ap.add_argument("--colocar-partida-cm", type=float, nargs=3, default=[29.0, -33.0, 22.0],
+                    help="03/12: antes do COLOCAR, a mão direita vai devagar até aqui (x y z na pelvis; média do início "
+                         "das demonstrações cafe3_02) se estiver acima de --colocar-z-max")
+    ap.add_argument("--colocar-z-max", type=float, default=26.0, help="cm; abaixo disso não faz a ida à partida (999 = nunca)")
+    ap.add_argument("--colocar-vel-cm", type=float, default=6.0, help="cm/s da ida à partida do colocar")
     ap.add_argument("--espera-fechar", type=float, default=1.2,
                     help="s: quando o modelo manda fechar a mão, o braço fica parado este tempo (os dedos fecham antes de subir)")
     ap.add_argument("--fecha-antes-volta", type=float, default=1.5,
@@ -310,9 +339,20 @@ def main():
                          "o modelo muda de ideia entre trechos e a cintura ia atrás de cada mudança")
     ap.add_argument("--yaw-zona-morta", type=float, default=0.02,
                     help="03/11: mudança do yaw (rad, ~1°) abaixo disto é ignorada (a cintura não fica tremendo)")
-    ap.add_argument("--tarefa", default="Pick up the apple.",
-                    help='frase para o WLA (a do treino do dataset de fruta era "Pick up the fruit and place it on '
+    ap.add_argument("--tarefa", default="",   # 16/11: era "Pick up the apple." e o robô começava SEM tarefa da cabine
+                    help='frase para o WLA (vazio = espera a tarefa da cabine) (a do treino do dataset de fruta era "Pick up the fruit and place it on '
                          'the plate.")')
+    ap.add_argument("--orquestra", choices=["nao", "er1", "v4", "eventos"], default="nao",   # eventos: ER-1 só com a mão parada
+                    help="16/11: o ER-1 (--narra) dá ao WLA uma ORDEM por segundo no formato do treino do v13 (cabeça + "
+                         "punho direito AGORA) em vez da frase fixa da cabine; er1 = 3 perguntas (v3), v4 = ER-1 v4. "
+                         "Sem ordem válida (< 3 s) o robô SEGURA.")
+    ap.add_argument("--orquestra-z-fechar", type=float, default=9.0,
+                    help="16/11: o ER-1 só pode mandar FECHAR com a mão direita abaixo disto (cm da pélvis); no robô ele "
+                         "fechava no vazio a 11-14 cm (a caneca é pegada a ~5-9 cm)")
+    ap.add_argument("--segura-ao-concluir", type=int, default=1,
+                    help="16/11: 1 = quando o ER-1 diz TAREFA CONCLUÍDA, a tarefa é apagada e o robô SEGURA (antes o WLA "
+                         "seguia consultando com a mesma frase e os braços ficavam 'dançando')")
+    ap.add_argument("--orquestra-lora", type=int, default=1, help="1 = adaptador do servidor do ER-1 ligado nas perguntas")
     ap.add_argument("--cabeca", choices=["cor", "estereo", "zed", "ir"], default="estereo",
                     help="imagem da cabeça para o modelo: estereo/zed/ir = head_stereo_left (ZED com o "
                          "cameras_wla_server.py, ou IR da D435i com o realsense_estereo_server.py); "
@@ -337,7 +377,7 @@ def main():
                          "treinados com datasets gravados depois da correção)")
     ap.add_argument("--atalhos", nargs="*", default=[
         "pegar caneca=Pick up the white mug.",
-        "caneca → coador=Place the white mug under the coffee strainer.",
+        "caneca → coador=Place the white mug under the coffee dripper.",
         "maçã → X=Pick up the apple and place it on the black X.",
         "pegar maçã=Pick up the apple."],
                     help="botões de tarefa na cabine, 'rótulo=frase'")
@@ -388,6 +428,14 @@ def main():
     # GPU: o WLA e o ER-1 (narração/tradução) rodam UM DE CADA VEZ (02/10: juntos, a consulta do WLA ia a 1,5-1,7 s e o
     # trecho chegava tarde demais e era descartado; em fila, o WLA só começa depois e observa a cena já atualizada)
     gpu = threading.Lock()
+    orq = None
+    if a.orquestra != "nao":
+        from orquestra_er1 import Orquestrador
+        orq = Orquestrador(a.narra, a.orquestra, lambda: cabine.tarefa()[0] or a.tarefa,
+                           lambda: maos.garra("right"), gpu, lora=a.orquestra_lora,
+                           mao_fn=lambda: fk.ee9(q29(), "right")[:3], z_fechar_cm=a.orquestra_z_fechar)
+        print(f"🧭 orquestrador ER-1 ({a.orquestra}) ligado: uma ordem por segundo em {a.narra}", flush=True)
+    ordem_usada = [None]
     if a.narra:   # botão PT-BR do histórico de falas: o ER-1 traduz (já desde o começo, 02/10)
         def _traduz(texto):
             import urllib.parse
@@ -400,6 +448,9 @@ def main():
     cam = sw.Camera(a.robo, 5555, cabine, "head_camera" if a.cabeca == "cor" else "head_stereo_left")
     # 28/10 (v7): o OLHO DIREITO da ZED vai junto; o servidor calcula a profundidade (head_depth) se o modelo usar
     cam_dir = sw.Camera(a.robo, 5555, cabine, "head_stereo_right") if a.cabeca in ("estereo", "zed") else None
+    # 05/11: com a D435i no lugar da ZED (init CABECA_REALSENSE_COMO_ZED) a profundidade já vem MEDIDA do robô, no
+    # mesmo formato do head_depth do treino: vai direto ao servidor (que então não calcula a do estéreo)
+    cam_prof = sw.Camera(a.robo, 5555, cabine, "head_depth") if a.cabeca in ("estereo", "zed") else None
     # Punhos: como no treino (cabeça + punho esq. + punho dir.). Entram só se estiverem chegando.
     punhos = {} if a.sem_punhos else {"cam_left_wrist": sw.Camera(a.robo, 5555, cabine, "wrist_left"),
                                       "cam_right_wrist": sw.Camera(a.robo, 5555, cabine, "wrist_right")}
@@ -408,6 +459,7 @@ def main():
     viz = VizCabine(cabine, fk)
     t0 = time.time()
     dex3 = False   # modelo Dex3 (fig6d)? só um servidor externo que anuncie fig6d no metadata liga isto
+    tato = False   # modelo v9 (pressão no estado)? idem, pelo metadata do servidor
     if a.servidor == "processo":
         S = sw.Sombra(argparse.Namespace(ckpt_path=a.ckpt_path, instruction=a.tarefa, unnorm_key="UnifoLM_G1_Dex1",
                                          use_bf16=True, image_size=[320, 448], debug_save_dir=None))
@@ -420,6 +472,9 @@ def main():
                      "(≈80 s para carregar) e rode de novo. Nada foi enviado ao robô.")
         dex3 = "observation.state.left_fig6d" in (S.meta.get("data_keys") or [])
         print(f"🖐  mãos: {'Dex3 pelos DEDOS (fig6d)' if dex3 else 'garra Dex1 (abre/fecha a mão inteira)'}", flush=True)
+        tato = "observation.state.left_pressure" in (S.meta.get("data_keys") or [])   # 05/11: modelo v9 (78)
+        if tato:
+            print("🖐️  tato: o modelo lê a PRESSÃO das 9 almofadas de cada mão (repouso = últimos 60 s)", flush=True)
         print(f"🔌 conectado ao servidor do WLA {a.servidor} (normalização {S.meta.get('default_unnorm_key')}, "
               f"chunk {S.meta.get('action_chunk_size')})", flush=True)
     t0 = time.time()
@@ -647,19 +702,29 @@ def main():
         ee = {l: fk.ee9(q, l) for l in ("left", "right")}
         garras = {l: maos.garra(l) for l in ("left", "right")}
         frase = cabine.tarefa()[0] or a.tarefa
+        instr = frase
+        ordem_usada[0] = None
+        if orq is not None and frase:
+            o = orq.instrucao(frase)
+            if o is not None:
+                instr, ordem_usada[0] = o["ordem"], o
         obs = {"observation.images.cam_left_high": sw.cv2.cvtColor(cam.rgb, sw.cv2.COLOR_RGB2BGR),
                "observation.state.left_ee_6d": ee["left"], "observation.state.right_ee_6d": ee["right"],
                "observation.state.left_gripper": np.array([garras["left"]], np.float32),
                "observation.state.right_gripper": np.array([garras["right"]], np.float32),
-               "observation.state.lower_body": q[:15].astype(np.float32), "instruction": frase}
+               "observation.state.lower_body": q[:15].astype(np.float32), "instruction": instr}
         if dex3:
             for l in ("left", "right"):
                 # --dedos-estado zero: os datasets até 02/10 gravaram as juntas da Dex3 como 0 (defeito no
                 # unitree_sdk2_socket) — os modelos treinados com eles nunca viram outro valor de dedo no estado.
                 obs[f"observation.state.{l}_fig6d"] = (np.zeros(6, np.float32) if a.dedos_estado == "zero"
                                                        else dex3_para_fig6d(maos.q.get(l, np.zeros(7)), l))
+                if tato:   # 05/11 (v9): as 9 almofadas, em kPa acima do repouso (o servidor faz /3 e corta)
+                    obs[f"observation.state.{l}_pressure"] = maos.almofadas(l)
         if cam_dir is not None and cam_dir.rgb is not None and abs(cam_dir.t - cam.t) < 0.1:
             obs["observation.images.head_stereo_right"] = sw.cv2.cvtColor(cam_dir.rgb, sw.cv2.COLOR_RGB2BGR)
+        if cam_prof is not None and cam_prof.rgb is not None and abs(cam_prof.t - cam.t) < 0.1:
+            obs["observation.images.head_depth"] = sw.cv2.cvtColor(cam_prof.rgb, sw.cv2.COLOR_RGB2BGR)
         # Os DOIS punhos ou nenhum: o servidor oficial rotula as imagens pela ORDEM
         # (WBC_IMAGE_ROLES[:n]); só o direito seria rotulado como cam_wrist_left.
         if punhos and all(c.rgb is not None and time.time() - c.t < 0.5 for c in punhos.values()):
@@ -683,6 +748,9 @@ def main():
                 if not (frase_cab or a.tarefa):      # sem tarefa: o robô SEGURA e a rede não é consultada
                     time.sleep(0.1)
                     continue
+                if orq is not None and orq.instrucao(frase_cab or a.tarefa) is None:
+                    time.sleep(0.05)                 # 16/11: orquestrado e sem ordem válida do ER-1: SEGURA
+                    continue
                 # 08/10: sem as câmeras de PUNHO (paradas há > 1 s) o modelo recebia só a cabeça — fora do treino, ele
                 # ficava parado. Agora o robô SEGURA e avisa, em vez de consultar com imagens faltando.
                 if punhos and not all(c.rgb is not None and time.time() - c.t < 1.0 for c in punhos.values()):
@@ -704,7 +772,7 @@ def main():
                     _, acao, ms, _, _ = S.acao(obs)
                 n += 1
                 trecho = {"n": n, "acao": acao, "ms": ms, "t_obs": t_obs, "q": q, "ee": ee, "garras": garras,
-                          "frase": frase, "seq": seq, "base": {l: fk.pose(q_cmd, l) for l in ("left", "right")},
+                          "frase": frase, "seq": seq, "ordem_er1": ordem_usada[0], "base": {l: fk.pose(q_cmd, l) for l in ("left", "right")},
                           "medida": {l: fk.pose(q, l) for l in ("left", "right")}}
                 with trava:
                     novo_trecho[0] = trecho
@@ -793,11 +861,25 @@ def main():
             if time.time() - falhou > 60 and antes.get("avisou") != frase:   # já avisou desta tarefa: não pergunta mais
                 try:
                     qf = f'The robot\'s task is: "{frase}" Has the robot completed this task? Answer only yes or no.'
+                    espera = "yes"
+                    if frase in TERMINOU_PASSO:
+                        qf, espera = TERMINOU_PASSO[frase][0] + " Answer only yes or no.", TERMINOU_PASSO[frase][1]
                     u = f"{a.narra}/pergunta?" + urllib.parse.urlencode({"q": qf, "livre": 1, "max": 4, "lora": 1,
                                                                          "cam": "head_stereo_left"})
                     with gpu:
                         rf = json.loads(urllib.request.urlopen(u, timeout=10).read())
-                    sim = (rf.get("cru") or "").strip().lower().startswith("yes")
+                    sim = (rf.get("cru") or "").strip().lower().startswith(espera)
+                    if sim and espera == "no" and "mug" in qf:
+                        # 11/11: um "não" só vale com a caneca À VISTA (a mão saiu do quadro com a caneca e o
+                        # "não está levantada / não está segurando" passou como etapa concluída)
+                        uv = f"{a.narra}/pergunta?" + urllib.parse.urlencode(
+                            {"q": "Can you see a white mug in the image? Answer only yes or no.", "livre": 1, "max": 4,
+                             "lora": 1, "cam": "head_stereo_left"})
+                        with gpu:
+                            rv = json.loads(urllib.request.urlopen(uv, timeout=10).read())
+                        sim = (rv.get("cru") or "").strip().lower().startswith("yes")
+                        if not sim:
+                            print("\n👁  a caneca não está à vista da câmera da cabeça: não conto como concluído", flush=True)
                     antes["sims"] = antes.get("sims", 0) + 1 if sim else 0
                     print(f"\n🏁 ER-1: terminou? {'SIM' if sim else 'não'} ({antes['sims']}/2)", flush=True)
                     if antes["sims"] == 2 and antes.get("avisou") != frase:
@@ -806,6 +888,9 @@ def main():
                             fala.diz(f"Task completed: {frase[0].lower() + frase[1:].rstrip('.')}.", "ER-1")
                         cabine.concluida = {"frase": frase, "t": time.time()}   # a cabine do ER-1 lê daqui
                         print(f"\n✅ ER-1: TAREFA CONCLUÍDA — {frase}", flush=True)
+                        if a.segura_ao_concluir:
+                            cabine.define_tarefa("")
+                            print("   ✋ tarefa apagada: o robô SEGURA onde está até a próxima tarefa da cabine", flush=True)
                 except Exception as e:  # noqa: BLE001
                     print(f"\n⚠️  ER-1 (terminou?) indisponível: {e}", flush=True)
             if (cabine.tarefa()[0] or a.tarefa) != frase or a.so_terminou:
@@ -958,6 +1043,11 @@ def main():
     filtro_yaw = {}   # 03/11: o yaw filtrado vive a execução inteira (stats é refeito a cada trecho)
     volta = None   # botão 'posição inicial' da cabine
     fech_ant, segura_braco = {}, {}   # espera os dedos fecharem antes de subir
+    trava_fecha = {}                  # 03/12: lado -> (até quando, dedos fechados) no PEGAR
+    prepara = None                    # 03/12: ida à partida do COLOCAR
+    seq_visto = [None]
+    E_COLOCAR = re.compile(r"\b(place|put|coloc\w*|p[õo]e)\b", re.I)
+    E_PEGAR = re.compile(r"\b(pick|grasp|peg\w*|agarr\w*)\b", re.I)
     temp_log = [None]   # 29/10: CSV da cintura
     t_temp = [0.0, 0.0, 0.0]
     segurado = {"left": None, "right": None}   # (posição, ponto ee_rpy) que a zona morta segura
@@ -1002,6 +1092,18 @@ def main():
             if atual is not None and atual.get("seq") != seq_agora:
                 print(f"   ▶ nova tarefa: {frase_agora!r}", flush=True)
                 atual, anterior = None, None
+            if frase_agora and seq_agora != seq_visto[0]:
+                seq_visto[0] = seq_agora
+                trava_fecha.clear()
+                if E_COLOCAR.search(frase_agora) and "right" in lados_ativos:
+                    _q = q29()
+                    for i in BRACOS:
+                        _q[i] = q_des[i]
+                    _p = fk.pose(_q, "right")[1]
+                    if _p[2] * 100 > a.colocar_z_max:
+                        prepara = {"seq": seq_agora, "t0": tc, "meta": np.array(a.colocar_partida_cm) / 100}
+                        print(f"\n   ⤵ COLOCAR: mão em {np.round(_p * 100)} cm, acima de {a.colocar_z_max:.0f} cm — levando "
+                              f"a caneca até {a.colocar_partida_cm} cm (onde as demonstrações começam)", flush=True)
             # BOTÃO "POSIÇÃO INICIAL" da cabine (02/10): sem tarefa, os braços (e o yaw) voltam devagar à pose de partida
             if cabine.consome_inicial():
                 cabine.define_tarefa("")
@@ -1031,6 +1133,45 @@ def main():
                             if t_mao:
                                 envia_maos_fig6d({l: np.zeros(6, np.float32) for l in ("left", "right")})
                             print("   ✅ na posição inicial (mão aberta) — mande uma tarefa na cabine", flush=True)
+            if prepara is not None:
+                if not frase_agora or seq_agora != prepara["seq"]:
+                    prepara = None
+                else:
+                    chegou, atual, anterior = None, None, None    # o modelo espera a caneca chegar à partida
+                    _q = q29()
+                    for i in BRACOS:
+                        _q[i] = q_des[i]
+                    Rc, pc = fk.pose(_q, "right")
+                    d = prepara["meta"] - pc
+                    passo = a.colocar_vel_cm / 100 / a.hz
+                    if np.linalg.norm(d) <= 0.01 or tc - prepara["t0"] > 6:
+                        print(f"   ✅ caneca na partida do colocar ({np.round(pc * 100)} cm) — o modelo volta a mandar",
+                              flush=True)
+                        prepara = None
+                        segurado["right"] = None   # a zona morta não pode puxar de volta ao ponto antigo (lá em cima)
+                    else:
+                        p_alvo = pc + d * min(1.0, passo / np.linalg.norm(d))
+                        # sem o termo de repouso: ele puxava o braço para a pose inicial (y −48) e a caneca ia para
+                        # y −44 em vez de −33, sem descer (03/12 13:13)
+                        q_n, ep, _ = fk.ik(_q, "right", Rc, p_alvo, iters=15, lo=lo_caixa, hi=hi_caixa,
+                                           peso_rot=a.peso_rot, q_repouso=q_part, peso_repouso=0.0)
+                        p_n = fk.pose(q_n, "right")[1]
+                        if np.linalg.norm(prepara["meta"] - p_n) > np.linalg.norm(d) + 0.002:
+                            prepara["piora"] = prepara.get("piora", 0) + 1
+                        else:
+                            prepara["piora"] = 0
+                        if prepara.get("piora", 0) > 10:   # 0,5 s se afastando da partida: desiste
+                            print(f"   ⚠️ a caneca não se aproxima da partida (em {np.round(pc * 100)} cm): o modelo "
+                                  "segue daqui", flush=True)
+                            prepara = None
+                            segurado["right"] = None
+                        elif ep * 100 > a.erro_ik_max_cm:
+                            print(f"   ⚠️ a IK não leva a caneca à partida (erro {ep * 100:.1f} cm): o modelo segue daqui",
+                                  flush=True)
+                            prepara = None
+                        else:
+                            for i in BRACO["right"]:
+                                q_des[i] = float(q_n[i])
             if chegou is not None:
                 if atual is not None:
                     _registra(atual, stats, log, t_ini, alvo, q29(), cabine, a, est, partida, fech_mao, usados)
@@ -1208,7 +1349,17 @@ def main():
                         for i in idx:
                             q_des[i] = float(q_ik[i])
                     if "action.left_fig6d" in acao:
-                        envia_maos_fig6d({l: ponto("fig6d", l) for l in ("left", "right")})
+                        dedos = {l: ponto("fig6d", l) for l in ("left", "right")}
+                        # 03/12 TRAVA DE FECHAR (só no PEGAR): fechou -> fica fechada --segura-fechada s; se o trecho
+                        # novo mandar abrir nesse tempo, a mão continua fechada e o braço espera (não avança aberto)
+                        if a.segura_fechada > 0 and E_PEGAR.search(atual.get("frase") or frase_agora or ""):
+                            for l in lados_ativos:
+                                if float(np.mean(dedos[l])) >= 0.5:
+                                    trava_fecha[l] = (tc + a.segura_fechada, dedos[l])
+                                elif l in trava_fecha and tc < trava_fecha[l][0]:
+                                    dedos[l] = trava_fecha[l][1]
+                                    segura_braco[l] = max(segura_braco.get(l, 0.0), tc + dt)
+                        envia_maos_fig6d(dedos)
                     else:
                         envia_maos({l: float(acao[f"action.{l}_gripper"][0][k, 0]) for l in ("left", "right")})
                     narra(atual["frase"], fech_mao)
@@ -1262,7 +1413,7 @@ def main():
                                ("cotovelo_esq", 18), ("ombro_dir", 22), ("cotovelo_dir", 25))},
                      {l: float(np.mean(dex3_para_fig6d(maos.q[l], l))) for l in ("left", "right")
                       if maos.q.get(l) is not None} if dex3 else None,
-                     {l: maos.q.get(l) for l in ("left", "right")})
+                     {l: maos.q.get(l) for l in ("left", "right")}, tato=maos.tato())
             envia()   # sempre: sem trecho novo, segura o último alvo (o arm_sdk nunca fica mudo)
             time.sleep(max(0.0, dt - (time.time() - tc)))
         if atual is not None:

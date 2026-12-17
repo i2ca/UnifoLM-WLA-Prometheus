@@ -82,8 +82,70 @@ def inventada(texto):
     t = _sem_acento(texto).lower().strip(" .,!?")
     if t in INVENTADAS or all(p.strip(" .,!?") in INVENTADAS for p in re.split(r"[.!?]", t) if p.strip(" .,!?")):
         return True
+    frases = [p.strip(" ,") for p in re.split(r"[.!?,]", t) if p.strip(" ,")]
+    if len(frases) >= 3 and len(set(frases)) == 1:   # 02/12: "Amém. Amém. Amém." (3 palavras) passava como fala
+        return True
     pal = t.split()
-    return len(pal) >= 6 and len(set(pal)) <= len(pal) / 3   # "e ai e ai e ai ..." / "que é que é que é"
+    if len(pal) >= 6 and len(set(pal)) <= len(pal) / 3:   # "e ai e ai e ai ..." / "que é que é que é"
+        return True
+    # 10/11: o Whisper "alucina" com o zumbido dos motores: "Aaaaaaa...", "Rrrrrr...", "BRASILEILEILEILEI..."
+    if re.search(r"(.)\1{7,}", t) or re.search(r"(\w{2,4})\1{5,}", t):
+        return True
+    pal = re.findall(r"\w+", t)
+    return len(pal) >= 4 and max(pal.count(w) for w in set(pal)) >= max(4, len(pal) * 0.6)   # "prometheus, prometheus, ..."
+
+
+class FiltroTons:
+    """10/11: tira os TONS CONSTANTES do áudio (ventilador/motores do G1 em pé: ~342 Hz o tempo todo e assobios de
+    ~580-740 Hz quando as pernas corrigem o equilíbrio). Esse zumbido cai na faixa da voz: o detector de fala achava que
+    era alguém falando e o Whisper inventava texto. A cada ~2 s mede o espectro médio dos últimos ~3 s; um pico que
+    aparece em DUAS medições seguidas (a voz muda, o motor não) entre 150 e 2000 Hz ganha um filtro rejeita-faixa
+    estreito (Q 10). Até 8 tons."""
+
+    def __init__(self, sr=SR, max_tons=8, q=10.0):
+        import collections
+        self.sr, self.max_tons, self.q = sr, max_tons, q
+        self.hist = collections.deque(maxlen=int(3 * sr / 512))
+        self.sos = self.zi = None
+        self.n, self.cand_ant, self.tons = 0, [], []
+
+    def aplica(self, x):
+        xf = x.astype(np.float64)
+        self.hist.append(xf)
+        self.n += len(x)
+        if self.n >= 2 * self.sr:
+            self.n = 0
+            try:
+                self._recalcula()
+            except Exception:  # noqa: BLE001
+                pass
+        if self.sos is None:
+            return x
+        from scipy.signal import sosfilt
+        y, self.zi = sosfilt(self.sos, xf, zi=self.zi)
+        return np.clip(y, -32768, 32767).astype(np.int16)
+
+    def _recalcula(self):
+        from scipy.signal import iirnotch, sosfilt_zi, tf2sos, welch
+        a = np.concatenate(self.hist)
+        f, P = welch(a, fs=self.sr, nperseg=2048)
+        banda = (f >= 150) & (f <= 2000)
+        med = float(np.median(P[banda])) + 1e-9
+        idx = [i for i in np.nonzero(banda)[0][1:-1] if P[i] > 12 * med and P[i] >= P[i - 1] and P[i] >= P[i + 1]]
+        cand = []
+        for i in sorted(idx, key=lambda i: -P[i]):
+            if all(abs(f[i] - c) > 25 for c in cand):
+                cand.append(float(f[i]))
+        persist = [c for c in cand if any(abs(c - d) < 10 for d in self.cand_ant)][:self.max_tons]
+        self.cand_ant = cand
+        if sorted(round(t) for t in persist) == sorted(round(t) for t in self.tons):
+            return
+        self.tons = persist
+        if not persist:
+            self.sos = self.zi = None
+            return
+        self.sos = np.concatenate([tf2sos(*iirnotch(t, self.q, fs=self.sr)) for t in persist])
+        self.zi = sosfilt_zi(self.sos) * 0.0
 
 
 class Ouvido:
@@ -96,6 +158,15 @@ class Ouvido:
         self._surdo = 0.0
         self._acordado_ate = 0.0
         self.ligado = True
+        self._transcrevendo = False
+        # 11/11: CONVERSA — depois de uma pergunta com "Prometheus", fica acordado por conversa_s (contados do fim da
+        # resposta dele): dá para continuar a conversa sem repetir o nome, como com uma pessoa. "Tchau"/"obrigado" fecha.
+        self.conversa_s = 20.0
+        # 25/11: a conversa sem o nome se REALIMENTAVA (cada resposta reabria a janela, e o ruído transcrito virava
+        # pergunta -> respondia a qualquer som). Agora: no máximo max_seguidas falas sem o nome depois de um
+        # 'Prometheus', e cada uma precisa ter >= 3 palavras; depois disso, só com o nome de novo.
+        self.max_seguidas, self._seguidas = 2, 0
+        self.exige_nome = True   # 10/11: False = responde a QUALQUER fala (sem precisar dizer "Prometheus")
         self.ultimo = {"t": 0.0, "texto": "", "ativou": False}
         self.pacotes = 0
         self.nivel_ruido = 300.0
@@ -107,6 +178,8 @@ class Ouvido:
     # ── controle ──
     def surdo_ate(self, t):
         self._surdo = max(self._surdo, t)
+        if self._acordado_ate > 0:   # em conversa: a janela conta do FIM da fala dele
+            self._acordado_ate = max(self._acordado_ate, t + self.conversa_s)
 
     def pronto(self):
         return self._asr is not None
@@ -151,6 +224,7 @@ class Ouvido:
         vad = VADIterator(load_silero_vad(), sampling_rate=SR, threshold=0.5, min_silence_duration_ms=int(
             self.silencio_s * 1000), speech_pad_ms=150)
         antes = collections.deque(maxlen=20)   # ~0,6 s antes do início (o começo do "Prometheus")
+        self.filtro = FiltroTons()             # 10/11: tira o zumbido dos motores antes do detector e do Whisper
         fala, falando = [], False
         while True:
             try:
@@ -158,8 +232,14 @@ class Ouvido:
             except socket.timeout:
                 continue
             self.pacotes += 1
-            x = np.frombuffer(d, dtype=np.int16)
-            if not self.ligado or time.time() < self._surdo:
+            if not self.ligado:                    # 16/11: DESLIGADO = nada de processamento (nem o filtro)
+                if falando:
+                    self.estado("parado")
+                fala, falando = [], False
+                antes.clear()
+                continue
+            x = self.filtro.aplica(np.frombuffer(d, dtype=np.int16))
+            if time.time() < self._surdo:
                 if falando:
                     self.estado("parado")
                 fala, falando = [], False
@@ -185,7 +265,10 @@ class Ouvido:
                 vad.reset_states()
                 audio = np.concatenate(fala).astype(np.float32) / 32768.0
                 fala = []
-                if total >= 0.5:
+                # 16/11: UMA transcrição por vez — o ruído dos motores dispara o detector sem parar e as transcrições
+                # enfileiravam (continuavam saindo depois de desligar o ouvido); trecho novo com uma em andamento: descarta
+                if total >= 0.5 and not self._transcrevendo:
+                    self._transcrevendo = True
                     threading.Thread(target=self._entende, args=(audio,), daemon=True).start()
                 else:
                     self.estado("parado")
@@ -208,7 +291,24 @@ class Ouvido:
 
     # ── fala -> texto -> ativação ──
     def _entende(self, audio):
-        if self._asr is None:
+        try:
+            self._entende_(audio)
+        finally:
+            self._transcrevendo = False
+
+    def _confirma_nome(self, audio):
+        """02/12: transcreve de novo SEM o prompt; True se o "Prometheus" (ou o que soa parecido) aparece também."""
+        kw = {"language": "portuguese", "task": "transcribe"}
+        with self.gpu_lock:
+            r = self._asr({"raw": audio, "sampling_rate": SR}, generate_kwargs=kw)
+        cru = (r.get("text") or "").strip()
+        ok = acha_ativacao(cru) is not None or bool(re.search(r"prome|meteu|metheu|meteo", _sem_acento(cru), re.I))
+        if not ok:
+            self.log(f"🎤 sem o prompt ouvi: {cru[:60]}")
+        return ok
+
+    def _entende_(self, audio):
+        if self._asr is None or not self.ligado:
             self.estado("parado")
             return
         self.estado("entendendo")
@@ -222,6 +322,9 @@ class Ouvido:
         with self.gpu_lock:
             r = self._asr({"raw": audio, "sampling_rate": SR}, generate_kwargs=kw)
         texto = (r.get("text") or "").strip()
+        if not self.ligado:                         # 16/11: desligaram enquanto transcrevia: não responde
+            self.estado("parado")
+            return
         # 28/10: siglas que o Whisper escreve do jeito que ouve
         texto = re.sub(r"\b(L[- ]?Card|L[- ]?Cad|Elcad|Éle ?cad[ei]?)\b", "LCAD", texto, flags=re.IGNORECASE)
         texto = re.sub(r"\b(U ?fes|Ufez)\b", "UFES", texto, flags=re.IGNORECASE)
@@ -237,13 +340,25 @@ class Ouvido:
             self.estado("parado")
             return
         m = acha_ativacao(texto)
+        if m and self.exige_nome and self._prompt is not None and not self._confirma_nome(audio):
+            # 02/12: com o prompt "Prometheus." o Whisper PÕE o nome na frente de qualquer conversa de fundo
+            # ("Prometheus, até o Breno apareceu ontem") -> respondia a tudo. O nome só vale se a transcrição
+            # SEM o prompt também o ouvir (o que soa parecido conta).
+            self.ultimo = {"t": time.time(), "texto": texto, "ativou": False}
+            self.log(f"🎤 (nome só com o prompt, ignorado) {texto}")
+            self._seguidas = self.max_seguidas      # e não abre/estica a janela de conversa
+            self.estado("parado")
+            return
         agora = time.time()
         if m:
+            self._seguidas = 0
             pergunta = (texto[:m[0]] + " " + texto[m[1]:]).strip(" ,.!?;:-")
             pergunta = ATIVA.sub(" ", _sem_acento(pergunta)) if ATIVA.search(_sem_acento(pergunta)) else pergunta
             pergunta = re.sub(r"\s+", " ", pergunta).strip(" ,.!?;:-")
-        elif agora < self._acordado_ate:
+        elif not self.exige_nome or (agora < self._acordado_ate and self._seguidas < self.max_seguidas
+                                     and len(_sem_acento(texto).split()) >= 3):
             pergunta = texto
+            self._seguidas += 1
         else:
             self.ultimo = {"t": agora, "texto": texto, "ativou": False}
             self.log(f"🎤 (sem 'Prometheus', ignorado, {ms:.0f} ms) {texto}")
@@ -255,6 +370,9 @@ class Ouvido:
             self.log(f"🎤 'Prometheus' — esperando a pergunta ({self.janela_s:.0f} s)")
             self.estado("acordou")
             return
-        self._acordado_ate = 0.0
+        fim = re.match(r"^\W*(tchau|at[eé] (logo|mais)|obrigad[oa]|valeu|[eé] s[oó] isso|pode (ir|descansar))\b",
+                       _sem_acento(pergunta).lower())
+        acabou = fim or (not m and self._seguidas >= self.max_seguidas)   # 25/11: a conversa sem nome tem limite
+        self._acordado_ate = 0.0 if acabou else agora + self.conversa_s + 15.0   # +15: o tempo de ele pensar e falar
         self.log(f"🎤 ({ms:.0f} ms) {texto}")
         self.ao_ouvir(pergunta)

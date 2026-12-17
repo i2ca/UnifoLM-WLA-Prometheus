@@ -63,7 +63,7 @@ class VizCabine:
         except Exception as e:  # noqa: BLE001  (a visualização nunca derruba o laço)
             self.cab.publica_extra("plano", {"erro": repr(e)[:200]})
 
-    def vivo(self, tc, q, yaw_alvo, fech_mao, passo=None, temps=None, dedos_med=None, maos_q=None):
+    def vivo(self, tc, q, yaw_alvo, fech_mao, passo=None, temps=None, dedos_med=None, maos_q=None, tato=None):
         if tc - self.t < self.periodo:
             return
         self.t = tc
@@ -84,6 +84,8 @@ class VizCabine:
                 if qs is not None:
                     j.update({f"{l}_hand_{n}_joint": round(float(v), 4) for n, v in zip(MAO_URDF[l], qs)})
             d["juntas"] = j
+            if tato:   # 09/11: kPa por almofada da Dex3 (tato_dex3.MaosDex3.tato), para o painel de tato
+                d["tato"] = tato
             if self.cam is not None:   # 03/11: a pose da câmera na pelvis (a página reprojeta a profundidade em 3D)
                 R_tp, p_tp = self.torso(self.fk, q)
                 R_cp = R_tp @ self.cam.R_ct.T

@@ -32,6 +32,8 @@ import cv2
 import numpy as np
 import zmq
 
+import rota_bracos  # 12/11: rota recolhida dos braços + conferência pela profundidade
+
 CORPO = ["quadril pitch E", "quadril roll E", "quadril yaw E", "joelho E", "tornozelo pitch E",
          "tornozelo roll E", "quadril pitch D", "quadril roll D", "quadril yaw D", "joelho D",
          "tornozelo pitch D", "tornozelo roll D", "cintura yaw", "cintura roll", "cintura pitch",
@@ -69,6 +71,7 @@ class Dados:
 
 D = Dados()
 POSE = None
+CAMS = None
 
 
 # ── DDS: só assinatura ─────────────────────────────────────────────────────
@@ -109,6 +112,7 @@ class Camera:
     def __init__(self, ctx, porta):
         self.b64, self.t, self.fps, self.tam = {}, {}, 0.0, {}
         self.servidor = None
+        self.prof = None
         self.cache = {}
         s = ctx.socket(zmq.SUB)
         s.setsockopt_string(zmq.SUBSCRIBE, "")
@@ -126,8 +130,13 @@ class Camera:
                 if msg.get("servidor"):
                     self.servidor = msg["servidor"]
                 agora = time.time()
+                if isinstance(imgs.get("head_d435_depth"), str):     # 12/11: crua em mm, para a rota dos braços
+                    self.prof = (imgs["head_d435_depth"], agora)
                 for k, v in imgs.items():
-                    if isinstance(v, str) and "depth" not in k:
+                    # 05/11: o head_depth (D435i no lugar da ZED) já vem colorido em JPEG -> entra; as outras
+                    # profundidades (PNG cru de 16 bits do full_realsenser) continuam fora
+                    # 09/11: sem os crus da D435i (head_d435_raw/_depth, para o SLAM): eram a cabeça repetida no painel
+                    if isinstance(v, str) and "d435" not in k and ("depth" not in k or k == "head_depth"):
                         self.b64[k], self.t[k] = v, agora
                 n += 1
                 if time.time() - t0 >= 2.0:
@@ -257,6 +266,8 @@ class PoseInicial:
     def __init__(self, ctx):
         self.estado = "parada"
         self.rodando = False
+        self.foto = None          # 12/11: parada k do giro da cintura (o app fotografa)
+        self.ultimo_alvo = None   # último alvo mandado aos braços/cintura
         self.cmd = ctx.socket(zmq.PUSH)
         self.cmd.setsockopt(zmq.LINGER, 0)
         self.cmd.setsockopt(zmq.SNDHWM, 2)
@@ -290,9 +301,123 @@ class PoseInicial:
             return "a ponte não está em loco"
         if low is None or idade_l > 0.3:
             return "sem lowstate"
+        # 12/11: ROTA RECOLHIDA (ombro para trás, cotovelo dobrado) conferida contra a profundidade da cabeça
+        q0 = {i: float(low.motor_state[i].q) for i in list(CINTURA) + BRACOS}
+        try:
+            plano = rota_bracos.planeja(q0, alvo, self._mapa(q0))
+        except Exception as e:  # noqa: BLE001
+            return f"erro ao planejar a rota: {e}"
+        print(f"[diagnóstico] rota para a pose {tipo}: {plano['motivo']}", flush=True)
+        if not plano["ok"]:
+            return plano["motivo"]
         self.rodando = True
-        threading.Thread(target=self._vai, args=(alvo, tipo), daemon=True).start()
-        return "indo"
+        threading.Thread(target=self._vai, args=(plano["rota"], tipo), daemon=True).start()
+        return f"indo ({plano['motivo']})"
+
+    # ── 12/11: GIRAR A CINTURA (foto panorâmica do ambiente) ──
+    YAW_MAX, YAW_VEL = 1.0, 0.25     # rad, rad/s
+
+    def gira(self, yaws, pausa=1.5):
+        """Gira SÓ o yaw da cintura pelos ângulos pedidos (rad, absolutos), parando `pausa` s em cada um (self.foto
+        avisa o app para fotografar). Braços ficam onde estão. Se a ponte está travada só por estar SEGURANDO uma pose
+        (pedido do PC, botão solto), pede o rearme sozinho, como o executor do WLA; no fim trava de novo."""
+        if self.rodando:
+            return "já está se mexendo"
+        yaws = [float(np.clip(y, -self.YAW_MAX, self.YAW_MAX)) for y in yaws][:12]
+        if not yaws:
+            return "sem ângulos"
+        pan, idade_p = D.pega("panico")
+        modo, idade_m = D.pega("modo")
+        low, idade_l = D.pega("low")
+        if pan is None or idade_p > 1.0:
+            return "ponte v3 sem sinal"
+        if not modo or idade_m > 2.0 or modo.get("robot_mode") != "loco":
+            return "a ponte não está em loco"
+        if low is None or idade_l > 0.3:
+            return "sem lowstate"
+        rearmar = False
+        if pan.get("panico"):
+            if not (pan.get("botao_ok") and str(pan.get("motivo", "")).startswith("pedido do PC")):
+                return f"a ponte está TRAVADA ({pan.get('motivo', '?')}): libere o robô primeiro"
+            rearmar = True
+        q0 = {i: float(low.motor_state[i].q) for i in list(CINTURA) + BRACOS}
+        # braços no último alvo mandado (se ainda estão nele): sem ceder com o peso a cada giro
+        u = getattr(self, "ultimo_alvo", None)
+        if u and max(abs(u[i] - q0[i]) for i in BRACOS if i not in JUNTAS_SOLTAS) < 0.12:
+            q0.update({i: u[i] for i in BRACOS})
+        q0[CINTURA[1]], q0[CINTURA[2]] = 0.0, 0.0       # coluna reta, como nas poses
+        try:
+            rota, motivo = rota_bracos.confere_giro(q0, yaws, self._mapa(q0))
+        except Exception as e:  # noqa: BLE001
+            return f"erro ao conferir o giro: {e}"
+        if rota is None:
+            return motivo
+        self.rodando = True
+        threading.Thread(target=self._gira, args=(rota, pausa, rearmar), daemon=True).start()
+        return f"indo (cintura: {', '.join(f'{np.degrees(y):+.0f}°' for y in yaws)})"
+
+    def _gira(self, rota, pausa, rearmar):
+        try:
+            self.foto = None
+            if rearmar:
+                self.estado = "liberando a ponte para girar a cintura"
+                self.pedido.send(json.dumps({"rearmar": True}).encode())
+                t0 = time.time()
+                while (D.pega("panico")[0] or {}).get("panico"):
+                    if time.time() - t0 > 3.0:
+                        self.estado = "giro da cintura: a ponte recusou o rearme (botão de pânico apertado?)"
+                        return
+                    time.sleep(0.05)
+            low, _ = D.pega("low")
+            mm = int(low.mode_machine)
+            q = dict(rota[0])
+            y = CINTURA[0]
+            for k, (a, b) in enumerate(zip(rota[:-1], rota[1:])):
+                dur = max(2.0, abs(b[y] - a[y]) / self.YAW_VEL)
+                t0 = time.time()
+                while time.time() - t0 < dur + 0.4:
+                    if self._parou():
+                        return
+                    u = min(1.0, (time.time() - t0) / dur)
+                    q[y] = a[y] + (0.5 - 0.5 * np.cos(np.pi * u)) * (b[y] - a[y])
+                    self._envia(q, mm)
+                    self.estado = f"girando a cintura: {k + 1}/{len(rota) - 1}, {np.degrees(q[y]):+.0f}°"
+                    time.sleep(0.02)
+                self.foto = {"k": k, "n": len(rota) - 1, "yaw": b[y], "t": time.time()}
+                t0 = time.time()
+                while time.time() - t0 < pausa:              # parado: o app tira a foto
+                    if self._parou():
+                        return
+                    self._envia(q, mm)
+                    self.estado = f"cintura parada em {np.degrees(b[y]):+.0f}° ({k + 1}/{len(rota) - 1})"
+                    time.sleep(0.02)
+            self.ultimo_alvo = dict(q)
+            self.pedido.send(json.dumps({"panico": True}).encode())
+            self.estado = f"cintura em {np.degrees(q[y]):+.0f}° — ponte TRAVADA segurando"
+            print(f"[diagnóstico] {self.estado}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            self.estado = f"erro: {e}"
+        finally:
+            self.foto = None
+            self.rodando = False
+
+    @staticmethod
+    def _mapa(q0):
+        """Mapa de alturas na frente do robô pela profundidade crua da cabeça; None se ela não está chegando."""
+        cam = (CAMS or {}).get("p5555")
+        K = ((getattr(cam, "servidor", None) or {}).get("intrinsecos") or {}).get("CabecaRealSenseComoZed")
+        if cam is None or cam.prof is None or K is None or time.time() - cam.prof[1] > 1.5:
+            return None
+        return rota_bracos.mapa_alturas(rota_bracos.le_profundidade(cam.prof[0]), K, q0)
+
+    def _parou(self):
+        pan, idade_p = D.pega("panico")
+        _, idade_l = D.pega("low")
+        if pan is None or idade_p > 1.0 or pan.get("panico") or idade_l > 0.3:
+            self.estado = "INTERROMPIDA (pânico, ponte ou estado sumiu) — a ponte segura o braço"
+            print(f"[diagnóstico] pose inicial {self.estado}", flush=True)
+            return True
+        return False
 
     def _envia(self, q, mm):
         mc = [{"mode": 0, "q": 0.0, "dq": 0.0, "kp": 0.0, "kd": 0.0, "tau": 0.0} for _ in range(35)]
@@ -331,66 +456,46 @@ class PoseInicial:
             return False
         return max(abs(q0[i] - d[i]) for i in (15, 16, 18, 22, 23, 25)) < 0.3
 
-    def _vai(self, alvo, tipo):
+    def _vai(self, rota, tipo):
         try:
             low, _ = D.pega("low")
-            q0 = {i: float(low.motor_state[i].q) for i in list(CINTURA) + BRACOS}
             mm = int(low.mode_machine)
-            maior = max(abs(alvo[i] - q0[i]) for i in alvo)
-            dur = max(4.0, maior / 0.25)
-            print(f"[diagnóstico] pose inicial ({tipo}): até {maior:.2f} rad, em {dur:.0f} s", flush=True)
-            q = dict(q0)
-            # 03/11: SAINDO DO DESCANSO (braços baixados, mão fechada junto da coxa): abrir a mão ali batia os dedos na
-            # quina da perna. Então: 1) AFASTA de mão fechada (ombro para fora e um pouco para a frente), 2) ABRE a mão
-            # parada longe da perna, 3) só então vai para a pose. Vale para qualquer pose que não seja o próprio descanso.
-            if tipo != "descanso" and self._perto_do_descanso(q0):
-                afasta = dict(q0)
-                for i, d in ((15, -AFASTA_PITCH), (16, +AFASTA_ROLL), (22, -AFASTA_PITCH), (23, -AFASTA_ROLL)):
-                    afasta[i] = q0[i] + d                 # pitch negativo = para a frente; roll para FORA do corpo
-                print("[diagnóstico] saindo do descanso: afasta as mãos das pernas de mão fechada, abre, e só então sobe", flush=True)
-                for fase, (de, para, dur_f, mao_fechada) in enumerate(((q0, afasta, 1.5, True), (afasta, afasta, 1.0, False))):
-                    t0 = time.time()
-                    while time.time() - t0 < dur_f:
-                        pan, idade_p = D.pega("panico")
-                        _, idade_l = D.pega("low")
-                        if pan is None or idade_p > 1.0 or pan.get("panico") or idade_l > 0.3:
-                            self.estado = "INTERROMPIDA (pânico, ponte ou estado sumiu) — a ponte segura o braço"
-                            return
-                        u = min(1.0, (time.time() - t0) / dur_f)
-                        s_ = 0.5 - 0.5 * np.cos(np.pi * u)
-                        for i in alvo:
-                            q[i] = de[i] + s_ * (para[i] - de[i])
-                        self._envia(q, mm)
-                        self._abre_maos(fecha=mao_fechada)
-                        self.estado = "afastando as mãos das pernas" if fase == 0 else "abrindo as mãos (longe das pernas)"
-                        time.sleep(0.02)
-                q0 = dict(afasta)                          # a pose sai daqui
-                maior = max(abs(alvo[i] - q0[i]) for i in alvo)
-                dur = max(4.0, maior / 0.25)
-            # pose de DESCANSO (06/10): fecha o PUNHO primeiro, com o braço parado, e vai de mão fechada
+            alvo = rota[-1]
+            q = dict(rota[0])
             fecha = tipo == "descanso"
-            t_mao = 1.5 if fecha else 0.0
+            print(f"[diagnóstico] pose {tipo}: {len(rota) - 1} trecho(s), de punho fechado; a mão "
+                  f"{'fica fechada' if fecha else 'só abre no fim'}", flush=True)
+            # 12/11: SEMPRE viaja de punho fechado (mais compacto; não bate dedo na perna nem na mesa)
             t0 = time.time()
-            while fecha and time.time() - t0 < t_mao:
+            while time.time() - t0 < 1.5:
+                if self._parou():
+                    return
                 self._envia(q, mm)
                 self._abre_maos(fecha=True)
                 self.estado = "fechando o punho"
                 time.sleep(0.02)
+            for k, (a, b) in enumerate(zip(rota[:-1], rota[1:])):
+                dur = max(2.5, max(abs(b[i] - a[i]) for i in b) / 0.25)
+                ultimo = k == len(rota) - 2
+                t0 = time.time()
+                while time.time() - t0 < dur + (1.5 if ultimo else 0.2):
+                    if self._parou():
+                        return
+                    u = min(1.0, (time.time() - t0) / dur)
+                    s = 0.5 - 0.5 * np.cos(np.pi * u)
+                    for i in b:
+                        q[i] = a[i] + s * (b[i] - a[i])
+                    self._envia(q, mm)
+                    self._abre_maos(fecha=True)
+                    self.estado = f"indo para a pose {tipo}: trecho {k + 1}/{len(rota) - 1}, {100 * u:.0f}%"
+                    time.sleep(0.02)
             t0 = time.time()
-            while time.time() - t0 < dur + 1.5:
-                pan, idade_p = D.pega("panico")
-                _, idade_l = D.pega("low")
-                if pan is None or idade_p > 1.0 or pan.get("panico") or idade_l > 0.3:
-                    self.estado = "INTERROMPIDA (pânico, ponte ou estado sumiu) — a ponte segura o braço"
-                    print(f"[diagnóstico] pose inicial {self.estado}", flush=True)
+            while not fecha and time.time() - t0 < 1.2:           # chegou: só agora abre a mão
+                if self._parou():
                     return
-                u = min(1.0, (time.time() - t0) / dur)
-                s = 0.5 - 0.5 * np.cos(np.pi * u)
-                for i in alvo:
-                    q[i] = q0[i] + s * (alvo[i] - q0[i])
                 self._envia(q, mm)
-                self._abre_maos(fecha=fecha)
-                self.estado = f"indo para a pose {tipo}: {100 * u:.0f}%"
+                self._abre_maos(fecha=False)
+                self.estado = "na pose: abrindo as mãos"
                 time.sleep(0.02)
             # CINTURA RETA (27/10): kp 300 cede sob o peso dos braços (~17 Nm na pose de gravação = ~3° para a
             # frente; no descanso ~1,7 Nm, ~0,3°). Integrador no roll/pitch até o MEDIDO chegar ao alvo (±0,12 rad),
@@ -413,6 +518,7 @@ class PoseInicial:
                 self._abre_maos(fecha=fecha)
                 self.estado = f"endireitando a cintura (roll/pitch +{corr[CINTURA[1]]:+.3f}/{corr[CINTURA[2]]:+.3f} rad)"
                 time.sleep(0.02)
+            self.ultimo_alvo = dict(q)
             self.pedido.send(json.dumps({"panico": True}).encode())
             low, _ = D.pega("low")
             erro = max(abs(float(low.motor_state[i].q) - alvo[i]) for i in alvo)
@@ -520,8 +626,7 @@ class Voz:
     def _laco(self):
         while True:
             pcm, texto = self.fila.get()
-            if panico_de_verdade() and "pânico" not in texto.lower():   # o bloqueio da partida não cala a voz
-                continue
+            # 11/11: a voz NÃO é mais calada pela trava/pânico (pedido do Miguel): ele fala sem precisar rearmar
             try:
                 with self.trava:
                     self._cli()
@@ -712,7 +817,8 @@ def main():
     pedido.setsockopt(zmq.LINGER, 0)
     pedido.setsockopt(zmq.SNDHWM, 1)
     pedido.connect("tcp://127.0.0.1:6006")
-    global POSE, VOZ
+    global POSE, VOZ, CAMS
+    CAMS = cams
     POSE = PoseInicial(ctx)
     teste = TestePressao(ctx)
     VOZ = Voz()
@@ -750,6 +856,11 @@ def main():
                 if not os.path.isfile(arq):
                     return self._manda(b"nao achei", "text/plain", 404)
                 return self._manda(open(arq, "rb").read(), "text/javascript")
+            if caminho == "/cintura.json":   # 12/11: estado do giro da cintura (o app fotografa em cada parada)
+                low, _ = D.pega("low")
+                return self._manda(json.dumps({"rodando": POSE.rodando, "estado": POSE.estado, "foto": POSE.foto,
+                                               "yaw": float(low.motor_state[12].q) if low is not None else None}).encode(),
+                                   "application/json")
             if caminho == "/pressao.json":   # 03/11: o teste de pressão da Dex3
                 return self._manda(json.dumps(teste.resumo()).encode(), "application/json")
             if caminho == "/lidar.json":   # 03/11: a nuvem crua do lidar, ao vivo
@@ -778,7 +889,17 @@ def main():
                 tipo = next((x for x in ("dataset", "elevada", "gravacao", "descanso", "inicial") if x in self.path), "inicial")
                 msg = POSE.comeca(tipo)
                 print(f"[diagnóstico] botão pose inicial ({tipo}): {msg}", flush=True)
-                return self._manda(json.dumps({"ok": msg == "indo", "msg": msg}).encode(), "application/json")
+                return self._manda(json.dumps({"ok": msg.startswith("indo"), "msg": msg}).encode(), "application/json")
+            elif self.path.startswith("/cintura"):   # 12/11: /cintura?yaws=0.9,0.45,0&pausa=1.5 (rad, absolutos)
+                import urllib.parse
+                p = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                try:
+                    yaws = [float(x) for x in p.get("yaws", [""])[0].split(",") if x.strip()]
+                    msg = POSE.gira(yaws, float(np.clip(float(p.get("pausa", ["1.5"])[0]), 0.0, 5.0)))
+                except ValueError as e:
+                    msg = f"pedido ruim: {e}"
+                print(f"[diagnóstico] giro da cintura: {msg}", flush=True)
+                return self._manda(json.dumps({"ok": msg.startswith("indo"), "msg": msg}).encode(), "application/json")
             elif self.path.startswith(("/mao", "/zera_pressao", "/grava_pressao")):   # 03/11: teste de pressão
                 import urllib.parse
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)

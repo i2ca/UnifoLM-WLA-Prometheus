@@ -27,13 +27,15 @@ se lê o resultado no /estado.json da cabine (perguntar daqui atrasava o WLA e a
 import argparse
 import codecs
 import json
+import os
 import queue
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
+from pathlib import Path  # noqa: F811
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CABINE_DIR = Path(__file__).resolve().parent.parent / "pontes" / "cabine"   # 03/11: three.js e o URDF (mundo 3D)
@@ -42,7 +44,7 @@ CABINE_DIR = Path(__file__).resolve().parent.parent / "pontes" / "cabine"   # 03
 # o que o WLA atual sabe fazer (frases do treino; o servidor traduz para as descritivas)
 HABILIDADES = [
     "Pick up the white mug.",
-    "Place the white mug under the coffee strainer.",
+    "Place the white mug under the coffee dripper.",
     "Pick up the apple.",
     "Pick up the apple and place it on the black X.",
 ]
@@ -59,10 +61,28 @@ OBJETOS_LISTA = {   # SEM cor no nome: a cor quem diz é o ER-1 (28/10: "caneca 
 }
 PT = {
     "Pick up the white mug.": "pegar a caneca branca",
-    "Place the white mug under the coffee strainer.": "colocar a caneca embaixo do coador",
+    "Place the white mug under the coffee dripper.": "colocar a caneca embaixo do coador",
     "Pick up the apple.": "pegar a maçã",
     "Pick up the apple and place it on the black X.": "pegar a maçã e colocar no X",
 }
+
+# 11/11 (v10b): com ER1_PASSOS=1 o ER-1 comanda o WLA PASSO A PASSO — as habilidades viram as frases de passo do
+# treino do v10b (as 6 primeiras) + duas NUNCA TREINADAS (devolver a caneca), para ver se o WLA generaliza.
+PASSOS_V10B = {
+    "Pick up the white mug: move your right hand next to the mug with the fingers open.": "aproximar a mão da caneca, dedos abertos",
+    "Pick up the white mug: close your three fingers around the mug.": "fechar os três dedos na caneca",
+    "Pick up the white mug: lift the mug slowly.": "levantar a caneca devagar",
+    "Turn on the electric kettle: move your right hand up to the top of the kettle handle.": "levar a mão ao topo da alça da chaleira",
+    "Turn on the electric kettle: extend one finger and press the power switch on top of the kettle handle.": "apertar o botão da chaleira com um dedo",
+    "Turn on the electric kettle: move your right hand away from the kettle.": "afastar a mão da chaleira",
+    "Pick up the white mug: lower the mug slowly back onto the table.": "baixar a caneca de volta na mesa (NÃO treinado)",
+    "Pick up the white mug: open your fingers and release the mug.": "abrir os dedos e soltar a caneca (NÃO treinado)",
+}
+MODO_PASSOS = os.environ.get("ER1_PASSOS") == "1"
+MAX_ETAPAS = 6 if MODO_PASSOS else 4
+if MODO_PASSOS:
+    HABILIDADES = list(PASSOS_V10B)
+    PT = dict(PASSOS_V10B)
 
 
 class Orquestrador:
@@ -101,6 +121,51 @@ class Orquestrador:
             self.ouvido = Ouvido(self.voz_pergunta, self.voz_estado, ip_local=a.ip_local,
                                  log=lambda t: print(t, flush=True))
             self.ouvido.ligado = bool(a.ouvir_ao_iniciar)   # 29/10: começa DESLIGADO; liga na chave 🎤 da página
+        # 15/11: AGENTE — o ER-1 decide olhando a cena e o mapa, uma ação de cada vez (agente_er1.py); a conversa
+        # inteira passa por ele (pergunta x pedido x conversa x parar). --agente 0 volta ao fluxo antigo (plano + CONFIRMAR).
+        self.agente = None
+        if getattr(a, "agente", 1):
+            from agente_er1 import ER1, Agente, CorpoReal
+            if a.agente_sim:
+                from testa_agente_er1 import CorpoSim
+                corpo = CorpoSim(a.agente_sim, onde=a.agente_sim_onde, caneca="X", lento=1.0,
+                                 sabe={int(x) for x in a.passos_wla.split(",") if x.strip()})
+            else:
+                corpo = CorpoReal(self, passos_wla=[int(x) for x in a.passos_wla.split(",") if x.strip()])
+            self.agente = Agente(ER1(a.er1), corpo, self._avisa_agente, saber=self._saber_curto,
+                                 status=self.status_robo)
+
+    # ── agente (15/11) ──
+    def _avisa_agente(self, tipo, texto, **extra):
+        if tipo == "fala":
+            self.diz("ER-1" + (" 🔊" if self.a.fala_respostas else ""), texto)
+            if self.a.fala_respostas:
+                self.fila_fala.put(texto)
+        elif tipo == "pensa":
+            self.diz("ER-1 · pensando", texto, fino=True, **({"ms": extra["ms"]} if extra.get("ms") else {}))
+        elif tipo == "acao":
+            self.diz("ação", texto, fino=True)
+        elif tipo == "cena":
+            cx = extra.get("caixas")
+            self.diz("cena", texto, fino=True, **({"caixas": cx} if cx else {}))
+        else:
+            self.diz("sistema", texto)
+
+    def _cena_json(self):
+        c = getattr(getattr(self.agente, "cena", None), "ultima", None)
+        if not c:
+            return None
+        if c is not getattr(self, "_cena_obj", None):
+            self._cena_obj, self._cena_t = c, time.time()
+        return {"t": self._cena_t, "caneca": c["caneca"], "caixas": c["caixas"], "x_mem": c["x_mem"]}
+
+    def _saber_curto(self, fala):
+        """O que a memória sabe do assunto, curto (o agente só usa se ajudar; antes ia tudo para o prompt)."""
+        try:
+            t = self.mem.busca(fala, k=1)
+        except Exception:  # noqa: BLE001
+            return ""
+        return f"{t[0]['titulo']}: {t[0]['texto'][:300]}" if t else ""
 
     # ── registro (a página lê por /estado) ──
     def diz(self, quem, texto, **extra):
@@ -110,7 +175,8 @@ class Orquestrador:
         print(f"[{quem}] {texto}", flush=True)
 
     # ── ER-1 ──
-    def er1(self, q, livre=True, max_tok=200, lora=0, cam="head_stereo_left", timeout=60):
+    def er1(self, q, livre=True, max_tok=200, lora=0, cam=None, timeout=60):
+        cam = self.a.camera_er1 if cam is None else cam   # 10/11: a câmera de RECONHECIMENTO (padrão: a panorâmica)
         u = f"{self.a.er1}/pergunta?" + urllib.parse.urlencode(
             {"q": q, "livre": int(livre), "max": max_tok, "lora": lora, "cam": cam})
         r = json.loads(urllib.request.urlopen(u, timeout=timeout).read())
@@ -346,11 +412,15 @@ class Orquestrador:
         """30/10: o corpo está ligado? (o painel do robô responde). Guarda 4 s; desligado = só o cérebro na PGX."""
         agora = time.time()
         if agora - getattr(self, "_robo_t", 0) > 4:
+            # 09/11: o Jetson carregado às vezes demora > 1 s e a voz ia para o PC achando o robô desligado:
+            # espera 3 s e só diz "desligado" depois de 3 falhas seguidas
             try:
-                urllib.request.urlopen(f"{self.a.painel}/estado.json", timeout=1.0).read()
-                self._robo = True
+                urllib.request.urlopen(f"{self.a.painel}/estado.json", timeout=3.0).read()
+                self._robo, self._robo_falhas = True, 0
             except Exception:  # noqa: BLE001
-                self._robo = False
+                self._robo_falhas = getattr(self, "_robo_falhas", 0) + 1
+                if self._robo_falhas >= 3 or not hasattr(self, "_robo"):
+                    self._robo = False
             self._robo_t = agora
         return self._robo
 
@@ -423,6 +493,10 @@ class Orquestrador:
     # ── conversa ──
     COMANDO = re.compile(r"^\s*(por favor\s+)?(coloc|peg|lev|faz|faç|tir|abr|fech|bot|põe|poe|guard|mov|ponh)\w*",
                          re.IGNORECASE)
+    # 13/11: pedido de ANDAR até um lugar do mapa ("vai até o centro da sala", "anda pra mesa do café"): NÃO vira plano de
+    # braço — o app (mapa 2D) planeja o caminho e pede a confirmação; aqui ele só responde e registra com 🎤
+    IR = re.compile(r"\b(vai|va|vá|ir|anda|ande|andar|caminha|caminhe|siga|segue|volta|volte|desloca)\b"
+                    r"[\w\s,]{0,12}?\b(ate|até|pra|para|pro|ao|na|no)\b", re.IGNORECASE)
 
     def traduz(self, texto):
         """Resposta em inglês -> português (o /traduz do servidor do ER-1)."""
@@ -530,8 +604,111 @@ class Orquestrador:
         self.diz("sistema", f"📚 correção guardada (#{i}) — '{pergunta}' → {certo}", fino=True)
         return "Entendi, obrigado pela correção! Da próxima vez eu respondo certo."
 
+    # 09/11: "está vendo a caneca?", "onde está a chaleira?", "marca a maçã": além de responder, o ER-1 localiza o
+    # objeto na câmera e o serviço de objetos (objetos_sala.py :8606) marca a caixa 3D no mapa da sala
+    OBJ_PERGUNTA = re.compile(r"(?:est[aá]s?|t[aá])\s+vendo\s+(?P<a>.+)|onde\s+(?:est[aá]|fica|t[aá])\s+(?P<b>.+)|"
+                              r"\b(?:marc(?:ar|a|ue|e)|localiz(?:ar|a|e)|ach(?:ar|a|e)|mostr(?:ar|a|e)|cad[eê])\s+(?P<c>.+)", re.I)
+    OBJ_EN = {"caneca branca": "white mug", "caneca": "white mug", "xícara": "white mug", "copo": "cup",
+              "chaleira": "electric kettle", "chaleira elétrica": "electric kettle", "maçã": "apple", "maca": "apple",
+              "coador": "coffee dripper", "coador de café": "coffee dripper", "filtro": "coffee filter",
+              "pote": "jar", "colher": "spoon", "garrafa térmica": "thermos", "café": "coffee bag", "mesa": "table", "cadeira": "chair", "garrafa": "bottle",
+              "pessoa": "person", "x preto": "black X", "panela": "pot", "tesoura": "scissors"}
+
+    def _objeto_da_pergunta(self, texto):
+        # 11/11: "o que você está vendo na sua frente?" é pedido de DESCRIÇÃO, não de marcar um objeto
+        if re.search(r"^\W*(o\s*que|oq|oque|que|quais?)\b", texto, re.IGNORECASE):
+            return None
+        m = self.OBJ_PERGUNTA.search(texto)
+        if not m:
+            return None
+        o = (m.group("a") or m.group("b") or m.group("c") or "").strip(" ?!.").lower()
+        o = re.sub(r"^(a|o|as|os|uma|um|essa|esse|aquela|aquele)\s+", "", o)
+        o = re.split(r"\s+(na|no|em cima|sobre|perto|ali|aqui|agora|para mim|pra mim)\b", o)[0].strip()
+        if re.match(r"(na|no|em|aqui|a[ií]|ali|agora|isso|algo|alguma coisa|tudo)\b", o):   # sem objeto: é descrição
+            return None
+        # 10/11: cortesias no fim ("marca o copo pfvr") e erro de digitação/fala perto de um objeto conhecido ("corpo")
+        o = re.sub(r"[\s,]+(pfvr|pfv|pf|por favor|please|pls|obrigad[oa])\s*$", "", o).strip(" ,.!?")
+        if o and o not in self.OBJ_EN:
+            import difflib
+            perto = difflib.get_close_matches(o, list(self.OBJ_EN), n=1, cutoff=0.75)
+            if perto:
+                o = perto[0]
+        return o or None
+
+    def _onde_estao(self):
+        """09/11: os objetos que você já marcou no mapa, com distância e direção a partir de você (o ER-1 passa a
+        raciocinar com posições em vez de inventar)."""
+        try:
+            d = json.loads(urllib.request.urlopen(f"{self.a.objetos}/objetos.json", timeout=1.5).read())
+        except Exception:  # noqa: BLE001
+            return ""
+        ok = [o for o in d.get("objetos") or [] if "dist_m" in o]
+        if not ok:
+            return ""
+        lado = lambda a: "à frente" if abs(a) < 15 else (f"{abs(a):.0f}° à esquerda" if a > 0 else f"{abs(a):.0f}° à direita")  # noqa: E731
+        itens = "; ".join(f"{o.get('pt') or o['nome']} a {o['dist_m']:.1f} m, {lado(o['ang_graus'])}" for o in ok[:8])
+        return (f"Objetos que você já marcou no mapa da sala (posição medida, confiável): {itens}. Use essas "
+                "distâncias e direções quando perguntarem onde algo está ou para onde ir.\n")
+
+    def _marca_objeto(self, pt, responde=False):
+        """09/11: marcar/achar é PERCEPÇÃO, não ação: quem responde é o resultado da marcação (antes o ER-1 conversava
+        por cima e dizia "vou pegar a caneca")."""
+        en = self.OBJ_EN.get(pt) or next((v for k, v in sorted(self.OBJ_EN.items(), key=lambda kv: -len(kv[0]))
+                                          if k in pt), pt)
+        r = None
+        try:
+            u = f"{self.a.objetos}/localiza?" + urllib.parse.urlencode({"nome": en, "pt": pt})
+            d = json.loads(urllib.request.urlopen(u, timeout=60).read())
+            o = d.get("objeto")
+            if o:
+                c, t = o["centro"], o["tamanho"]
+                self.diz("sistema", f"📦 marquei {pt} no mapa: ({c[0]:+.2f}, {c[1]:+.2f}, {c[2]:+.2f}) m, "
+                                    f"{t[0] * 100:.0f}×{t[1] * 100:.0f}×{t[2] * 100:.0f} cm", fino=True)
+                r = f"Estou vendo {pt}. Marquei no mapa."
+            else:
+                self.diz("sistema", f"📦 não consegui marcar {pt}: {d.get('erro')}", fino=True)
+                r = f"Não estou vendo {pt} agora. Pode aproximar ou me virar para lá?"
+        except urllib.error.HTTPError as e:   # 10/11: o serviço respondeu e RECUSOU: mostra o motivo dele
+            try:
+                motivo = json.loads(e.read().decode()).get("erro", str(e))
+            except Exception:  # noqa: BLE001
+                motivo = str(e)
+            self.diz("sistema", f"📦 não consegui marcar {pt}: {motivo}", fino=True)
+            r = (f"Não estou vendo {pt} agora." if "não vê" in motivo or "não achou" in motivo else
+                 f"Não consegui procurar {pt}: {motivo}")
+        except Exception as e:  # noqa: BLE001
+            self.diz("sistema", f"📦 não consegui marcar {pt} ({e})", fino=True)
+            r = f"Não consegui procurar {pt} agora (o serviço de objetos não respondeu)."
+        if responde and r:
+            self.diz("ER-1", r)
+            if self.a.fala_respostas:
+                self.fala(r, "ER-1", registra=False)
+
     def conversa(self, texto, voz=False):
         self.origem = "robo" if voz else "pagina"
+        if self.agente is not None:
+            m_ap, m_co = self.APRENDE.match(texto), self.CORRIGE.match(texto)
+            self.diz("você", f"🎤 {texto}" if voz else texto)
+            if m_ap or m_co:   # ensinar e corrigir continuam (memória e dataset do LoRA)
+                r = self.aprende(m_ap.group("fato").strip(), "voz" if voz else "texto") if m_ap else \
+                    self.corrige(m_co.group("certo").strip())
+                self.diz("ER-1", r)
+                return
+            self.agente.voz = voz
+            self.agente.ouve(texto)
+            return
+        if self.IR.search(texto):
+            self.diz("você", f"🎤 {texto}" if voz else texto, ir=True)
+            r = "Certo, vou até lá. O caminho aparece no mapa do app: confirme lá para eu andar."
+            self.diz("ER-1", r)
+            if self.a.fala_respostas:
+                self.fala(r, "ER-1", registra=False)
+            return
+        alvo = self._objeto_da_pergunta(texto)
+        if alvo and self.robo_ligado():
+            self.diz("você", texto)
+            threading.Thread(target=self._marca_objeto, args=(alvo, True), daemon=True).start()
+            return
         if voz:
             self.diz("sistema", "🎤 ouvi pela voz do robô", fino=True)
         ligado = self.robo_ligado()
@@ -564,11 +741,12 @@ class Orquestrador:
                         "não enxerga nada (câmeras desligadas), não mexe os braços e está conversando pelo computador. "
                         "Se perguntarem o que você vê ou faz, diga isso com naturalidade.\n")
             elif self.CENA.search(texto) or (self.VISAO.search(texto) and not self.mem.busca(texto)):
-                cam = "head_stereo_left"
+                cam = self.a.camera_er1
                 vistos, _ = self.objetos_presentes()
                 cena = (f"Agora a câmera da sua cabeça mostra (lista em inglês, com as cores): "
                         f"{getattr(self, 'visto_agora', '') or 'nada reconhecível'}. Fale só desses objetos e dessas "
                         "cores; não invente outros.\n")
+            cena += self._onde_estao()
             if self.SEGURA.search(texto) and (not ligado or not self.wla_online()):
                 cena += ("Agora você NÃO está segurando nada: os seus braços estão parados. Se uma pessoa segura algo "
                          "na sua frente, quem segura é a pessoa (mão de pele), não você.\n")
@@ -635,7 +813,7 @@ class Orquestrador:
     # 29/10: a frase pede UMA coisa ("pegar a caneca", "coloca no coador") -> só essa tarefa, sem o ER-1 (ele montava
     # o objetivo inteiro: pegar E colocar no coador). Pede duas ("pega a caneca e coloca no coador") -> o ER-1 planeja.
     TAREFA_VOZ = [
-        (re.compile(r"coador|filtro|coar", re.IGNORECASE), "Place the white mug under the coffee strainer."),
+        (re.compile(r"coador|filtro|coar", re.IGNORECASE), "Place the white mug under the coffee dripper."),
         (re.compile(r"ma[çc][aã]|fruta", re.IGNORECASE), "Pick up the apple."),
         (re.compile(r"\bpeg\w*.*\b(caneca|copo|colo|x[ií]cara)|\b(caneca|copo|colo|x[ií]cara)\b(?!.*coador)",
                     re.IGNORECASE), "Pick up the white mug."),
@@ -643,6 +821,8 @@ class Orquestrador:
 
     def tarefa_unica(self, texto):
         """A tarefa, se a frase pede exatamente UMA; senão None (o ER-1 planeja)."""
+        if MODO_PASSOS:   # o ER-1 sempre planeja os passos
+            return None
         achou = [h for padrao, h in self.TAREFA_VOZ if padrao.search(texto)]
         pega_e_coloca = re.search(r"\bpeg\w*", texto, re.IGNORECASE) and re.search(r"coador|filtro", texto,
                                                                                    re.IGNORECASE)
@@ -664,7 +844,19 @@ class Orquestrador:
         unica = self.tarefa_unica(texto)
         if unica:
             return self._pede_confirmacao([unica], voz)
-        lista = "\n".join(f"{i}. {h}" for i, h in enumerate(HABILIDADES, 1))
+        habs = HABILIDADES
+        if MODO_PASSOS:   # 11/11: só os passos do OBJETO que o objetivo cita (ele incluía a chaleira sem ninguém pedir)
+            quer = [k for k, pad in (("mug", r"caneca|copo|x[ií]cara|mug|cup"), ("kettle", r"chaleira|kettle"))
+                    if re.search(pad, texto, re.IGNORECASE)]
+            if quer:
+                habs = [h for h in HABILIDADES if any(k in h for k in quer)]
+            if not re.search(r"volta|devolv|solt|larg|baix|coloc|p[oõ]e|put|back|release", texto, re.IGNORECASE):
+                habs = [h for h in habs if "back onto" not in h and "release" not in h]   # devolver só se pedirem
+        lista = "\n".join(f"{i}. {h}" for i, h in enumerate(habs, 1))
+        if MODO_PASSOS:
+            lista += ("\n\nUse ONLY the steps the goal needs, in the order they must happen. Do NOT add steps about "
+                      "objects or actions the user did not ask for. Steps of the same object depend on each other: a "
+                      "later step only works after ALL the earlier steps of that object, so never skip one in the middle.")
         if voz:   # uma ordem falada = UMA tarefa
             lista += "\n\nThe user gave ONE spoken order: choose EXACTLY ONE skill."
         q = (f"You control a humanoid robot that can ONLY perform these skills, one at a time:\n{lista}\n\n"
@@ -678,15 +870,26 @@ class Orquestrador:
             return
         m = re.search(r"\[([\d,\s]+)\]", r)
         nums = [int(x) for x in re.findall(r"\d+", m.group(1))] if m else []
-        plano = [HABILIDADES[n - 1] for n in nums if 1 <= n <= len(HABILIDADES)]
+        plano = [habs[n - 1] for n in nums if 1 <= n <= len(habs)]
+        if MODO_PASSOS and plano:   # 11/11: o ER-1 pula passos do meio (aproximar -> levantar, sem fechar a mão):
+            # os passos de um objeto são uma sequência; completa do primeiro ao último que ele escolheu, e AVISA
+            bruto, plano = plano, []
+            for chave in ("white mug", "kettle"):
+                seq = [h for h in PASSOS_V10B if chave in h and h in habs]
+                idx = [seq.index(h) for h in bruto if h in seq]
+                if idx:
+                    plano += seq[min(idx):max(idx) + 1]   # só o MEIO: o começo é dele (a caneca pode já estar na mão)
+            if plano != bruto:
+                self.diz("sistema", "ℹ️ o ER-1 propôs: " + " → ".join(PT[p] for p in bruto) +
+                         " — completei os passos que faltavam no meio", fino=True)
         explica = (r[m.end():] if m else r).strip(" .\n`")
         self.diz("ER-1", f"plano: {' → '.join(PT[p] for p in plano) or '(nenhum)'}" + (f" — {explica}" if explica else ""),
                  ms=ms)
         if not plano:
             self.diz("sistema", "o ER-1 não montou um plano com as tarefas conhecidas")
             return
-        if len(plano) > 4:
-            self.diz("sistema", f"plano com {len(plano)} etapas: o limite é 4 — não vou executar")
+        if len(plano) > MAX_ETAPAS:
+            self.diz("sistema", f"plano com {len(plano)} etapas: o limite é {MAX_ETAPAS} — não vou executar")
             return
         if voz:
             plano = plano[:1]
@@ -757,6 +960,7 @@ class Orquestrador:
 
     def _executa(self):
         try:
+            self.seq_enviado = None   # 11/11: objetivo novo — o executor pode ter sido reiniciado ENTRE objetivos (não é falha)
             for i, frase in enumerate(self.plano):
                 self.passo = i
                 for tentativa in (1, 2):
@@ -868,6 +1072,8 @@ class Orquestrador:
     def parar(self):
         self.cancela.set()
         self.pendente = None
+        if self.agente is not None and self.agente.ocupado():
+            self.agente.cancela.set()
         if self.liberado:
             self.libera(False)
         try:
@@ -920,6 +1126,15 @@ button:hover{filter:brightness(1.15)}button:disabled{opacity:.35;cursor:not-allo
 .m.voce{align-self:flex-end;background:var(--voce)}.m.sistema{background:var(--sis);align-self:center;max-width:95%;
   font-size:13px;color:#d9c4c4}.m.orquestrador{background:#1d3226}.m.robô{background:#2b2550}.m.fino{opacity:.7}
 .meta{font-size:11px;color:var(--fraco);margin-bottom:2px}.txt{white-space:pre-wrap}
+/* 15/11: agente — pensamento, ação e cena como linhas discretas entre as falas */
+.m.pensa,.m.acao,.m.cena{background:transparent;padding:1px 4px;font-size:13px;max-width:95%}
+.m.pensa .txt{color:#9aa3b5;font-style:italic}.m.pensa .txt::before{content:"💭 "}
+.m.acao .txt{color:#e0b860}.m.cena .txt{color:#7fd3a8}.m.pensa .meta,.m.acao .meta,.m.cena .meta{display:none}
+.m.pensa.fino,.m.acao.fino,.m.cena.fino{opacity:1}
+.viu{position:relative;aspect-ratio:4/3;background:#000;border-radius:9px;overflow:hidden;margin-top:6px}
+.viu img,.viu svg{position:absolute;inset:0;width:100%;height:100%}
+.viu svg text{font:600 26px system-ui;paint-order:stroke;stroke:#000;stroke-width:5px}
+#viutxt{margin-top:6px;font-size:13px;color:#7fd3a8}
 .pe{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px}
 .fontes{font-size:11.5px;color:var(--fraco)}.corr{padding:2px 8px;font-size:12px;background:transparent;
   border-color:var(--borda);color:var(--fraco);margin-left:auto}
@@ -966,8 +1181,17 @@ a{color:var(--acento)}
     <div class="camwrap"><img id="cam" alt=""><div id="camoff"><b>🔌 Corpo do robô desligado</b>
       <span>O cérebro (ER-1) continua ligado: dá para conversar, ensinar e corrigir.<br>A voz sai aqui no navegador.</span></div></div>
     <div class="habs" id="hab"></div></section>
-  <section class="cartao"><details id="m3d" open><summary><h2 style="margin:0;white-space:nowrap">🧊 Mundo 3D · mapa do lidar</h2>
+  <section class="cartao" id="cviu" style="display:none"><h2>👁 O que o ER-1 viu na mesa</h2>
+    <div class="viu"><img id="viuimg" alt=""><svg id="viusvg" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg></div>
+    <div id="viutxt"></div></section>
+  <section class="cartao"><details id="m3d" open><summary><h2 style="margin:0;white-space:nowrap">🧊 Mundo 3D · nuvens da câmera e do lidar</h2>
     <span class="t" style="text-align:right">arraste p/ girar · roda p/ zoom · <a href="#" id="m3dlimpa" style="color:inherit">limpar mapa</a></span></summary>
+    <div class="t" style="margin-top:6px;display:flex;gap:12px;flex-wrap:wrap">
+      <label><input type="checkbox" id="m3d_cam" checked> nuvem da câmera (RGB)</label>
+      <label><input type="checkbox" id="m3d_lidar" checked> nuvem do lidar</label>
+      <label><input type="checkbox" id="m3d_col"> colisão</label>
+      <label><input type="checkbox" id="m3d_sala" checked> sala (nvblox)</label>
+      <a href="#" id="m3d_salalimpa" style="color:inherit">zerar a sala</a></div>
     <div id="mundo3d" style="margin-top:8px;border-radius:8px;overflow:hidden"></div>
     <div id="m3dinfo" class="t" style="margin-top:6px"></div></details></section>
   <section class="cartao"><details id="mem" open><summary><h2 style="margin:0;white-space:nowrap">📚 Memória</h2>
@@ -1015,10 +1239,29 @@ a{color:var(--acento)}
     </div></section>
 </div></main>
 <script>
+// 04/11: TODO fetch com prazo (8 s). Sem isso um pedido pendurado (Wi-Fi piscando, PGX ocupada) prende uma das 6
+// conexoes que o navegador abre por servidor; com os lacos de 200 ms elas acabam e ate' a camera para -- era o
+// "parou de carregar, tem que recarregar a pagina".
+if (!window.__fetchComPrazo) {
+  window.__fetchComPrazo = true;
+  const _f0 = window.fetch.bind(window);
+  window.fetch = (u, o = {}) => {
+    if (o.signal) return _f0(u, o);
+    const ab = new AbortController(), t = setTimeout(() => ab.abort(), 8000);
+    return _f0(u, {...o, signal: ab.signal}).finally(() => clearTimeout(t));
+  };
+}
+// 04/11: um laco so' manda o proximo pedido quando o anterior voltou (nada de empilhar pedidos)
+const unico = f => { let ocupado = false; return async (...a) => { if (ocupado) return; ocupado = true; try { return await f(...a); } finally { ocupado = false; } }; };
+// 04/11: corrente de imagens (onload pede a proxima) com vigia: se um quadro ficou pendurado (sem load nem error), pede outro
+const vigiaImg = (img, liga, ms = 4000) => setInterval(() => { if (img.__t && Date.now() - img.__t > ms) liga(); }, 1500);
 // 28/10: a câmera vem do servidor do ER-1 (funciona logo depois do init, sem o executor do WLA)
 let roboLigado = false;
-setInterval(() => { if (!roboLigado) return; const i = new Image();
-  i.onload = () => { document.getElementById("cam").src = i.src; }; i.src = "/cam.jpg?t=" + Date.now(); }, 250);
+// 04/11: um quadro por vez (antes um Image() novo a cada 250 ms, mesmo com o anterior pendurado -> as conexoes acabavam)
+let camPede = 0;
+setInterval(() => { if (!roboLigado || (camPede && Date.now() - camPede < 4000)) return; const i = new Image(); camPede = Date.now();
+  i.onload = () => { document.getElementById("cam").src = i.src; camPede = 0; }; i.onerror = () => { camPede = 0; };
+  i.src = "/cam.jpg?t=" + Date.now(); }, 250);
 let n = 0;
 async function post(c, b){ await fetch(c, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(b||{})}); }
 document.getElementById("f").onsubmit = e => { e.preventDefault(); const t = txt.value.trim(); if(t){ post("/conversa",{texto:t}); txt.value=""; } };
@@ -1066,7 +1309,7 @@ async function memoria(){
     }
   }catch(err){}
 }
-memoria(); setInterval(memoria, 8000);
+const memoriaU = unico(memoria); memoriaU(); setInterval(memoriaU, 8000);
 function chip(id, ok, texto){ const c = document.getElementById(id); c.className = "chip " + (ok ? "on" : "off");
   c.querySelector("span").textContent = texto; }
 async function atualiza(){
@@ -1085,7 +1328,25 @@ async function atualiza(){
     else if (e.audio_n > audioN) {   // 30/10: frase a frase, em ordem (stream)
       for (let k = audioN + 1; k <= e.audio_n; k++) if (vozweb.checked) filaAudio.push(k);
       audioN = e.audio_n; tocaFila(); }
-    document.getElementById("estado").textContent = e.rodando ? `executando etapa ${e.passo+1}/${e.plano.length}` : "parado";
+    document.getElementById("estado").textContent = e.agente ? (e.agente.ocupado ? "🧠 agindo…" : "pronto") :
+      e.rodando ? `executando etapa ${e.passo+1}/${e.plano.length}` : "parado";
+    if (e.agente){   // 15/11: modo agente — sem planejar/confirmar; a cena com as caixas
+      for (const id of ["obj", "conf"]) document.getElementById(id).style.display = "none";
+      document.getElementById("txt").placeholder = "Fale com o Prometheus: pergunte ou peça (ex.: vai para a mesa do café e localiza a caneca)";
+      document.querySelector('#f button[type=submit]').textContent = "Enviar";
+      const hb = document.getElementById("hab"); hb.style.display = "none";
+      if (e.cena && e.cena.t !== window.__cenaT){ window.__cenaT = e.cena.t;
+        document.getElementById("cviu").style.display = "";
+        document.getElementById("viuimg").src = "/cena.jpg?t=" + Date.now();
+        const svg = document.getElementById("viusvg"); svg.innerHTML = "";
+        const cores = {caneca: "#ffffff", x: "#ff5d5d", coador: "#e0b860"}, nomes = {caneca: "caneca", x: "X", coador: "coador"};
+        for (const [k, b] of Object.entries(e.cena.caixas || {})){ if (!b) continue;
+          svg.insertAdjacentHTML("beforeend", `<rect x="${b[0]}" y="${b[1]}" width="${b[2]-b[0]}" height="${b[3]-b[1]}" fill="none" stroke="${cores[k]}" stroke-width="5" rx="6"/>` +
+            `<text x="${b[0]+4}" y="${Math.max(28, b[1]-8)}" fill="${cores[k]}">${nomes[k]}</text>`); }
+        if (e.cena.x_mem && !(e.cena.caixas||{}).x) svg.insertAdjacentHTML("beforeend",
+          `<circle cx="${e.cena.x_mem[0]}" cy="${e.cena.x_mem[1]}" r="14" fill="none" stroke="#ff5d5d" stroke-width="4" stroke-dasharray="6 5"/>`);
+        document.getElementById("viutxt").textContent = "👁 " + e.cena.caneca; }
+    }
     document.getElementById("lib").checked = e.liberado;
     document.getElementById("conf").disabled = !(e.pendente && e.liberado && (!e.rodando || e.retry));
     const hab = document.getElementById("hab");
@@ -1102,7 +1363,8 @@ async function atualiza(){
     const embaixo = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 60;
     for(const m of e.msgs.slice(n)){
       const d = document.createElement("div");
-      d.className = "m " + (m.quem === "você" ? "voce" : m.quem.startsWith("robô") ? "robô" : m.quem.startsWith("ER-1") ? "" : m.quem) + (m.fino ? " fino" : "");
+      d.className = "m " + (m.quem === "você" ? "voce" : m.quem.startsWith("robô") ? "robô" : m.quem.startsWith("ER-1 · pens") ? "pensa" :
+        m.quem.startsWith("ER-1") ? "" : m.quem === "ação" ? "acao" : m.quem) + (m.fino ? " fino" : "");
       const meta = document.createElement("div"); meta.className = "meta";
       meta.textContent = `${m.t} · ${m.quem}${m.ms ? " · " + (m.ms/1000).toFixed(1) + " s" : ""}`; d.appendChild(meta);
       const tx = document.createElement("div"); tx.className = "txt"; tx.textContent = m.texto; d.appendChild(tx);
@@ -1123,6 +1385,10 @@ async function atualiza(){
   setTimeout(atualiza, 700);
 }
 atualiza();
+// 15/11: #compacto fecha o mundo 3D e a memória (prints, telas pequenas)
+if (location.hash === "#compacto" || location.hash === "#prints") for (const id of ["m3d", "mem"]) document.getElementById(id).open = false;
+// #prints (capturas sem janela): esconde a câmera ao vivo (o Chrome sem janela não desenha a corrente de quadros)
+if (location.hash === "#prints") document.querySelector(".camwrap").closest("section").style.display = "none";
 </script>
 <script type="importmap">{ "imports": { "three": "./static/three.module.min.js",
   "three/examples/jsm/loaders/STLLoader.js": "./static/STLLoader.js",
@@ -1130,7 +1396,15 @@ atualiza();
 <script type="module">
 // 03/11: o mapa de ocupação do lidar (mapa_ocupacao.py na PGX) com o G1 nas juntas medidas
 import { montaMundo } from './static/mapa3d.js';
-montaMundo(document.getElementById('mundo3d'), {info: document.getElementById('m3dinfo')});
+// 09/11: só as nuvens (os cubos do mapa de ocupação estão em ajuste e ficam desligados)
+const { camada, sala } = await montaMundo(document.getElementById('mundo3d'), {info: document.getElementById('m3dinfo')});
+const liga = () => { camada.verZed = m3d_cam.checked; camada.verCrua = m3d_lidar.checked; camada.verColisao = m3d_col.checked;
+  camada.visivel = true; if (!camada.verZed) camada.zed.visible = false; };
+const [m3d_cam, m3d_lidar, m3d_col] = ['m3d_cam', 'm3d_lidar', 'm3d_col'].map(i => document.getElementById(i));
+[m3d_cam, m3d_lidar, m3d_col].forEach(c => c.onchange = liga); liga();
+const m3d_sala = document.getElementById('m3d_sala');
+m3d_sala.onchange = () => { sala.ver = m3d_sala.checked; if (!sala.ver) sala.grupo.visible = false; };
+document.getElementById('m3d_salalimpa').onclick = e => { e.preventDefault(); if (confirm('Zerar o mapa da sala?')) fetch('sala_limpa'); };
 document.getElementById('m3dlimpa').onclick = e => { e.preventDefault(); if (confirm('Zerar o mapa do lidar?')) fetch('mapa_limpa'); };
 </script></body></html>"""
 
@@ -1141,6 +1415,9 @@ def main():
     ap.add_argument("--er1", default="http://127.0.0.1:8098")
     ap.add_argument("--cabine", default="http://127.0.0.1:8090", help="a cabine do robô (sobe_cabine_wla.sh)")
     ap.add_argument("--painel", default="http://192.168.123.164:8095", help="painel do robô (voz: POST /fala)")
+    ap.add_argument("--objetos", default="http://127.0.0.1:8606", help="objetos_sala.py (marca o objeto perguntado)")
+    ap.add_argument("--camera-er1", default="head_panoramica",
+                    help="10/11: câmera de reconhecimento do ER-1 (head_panoramica = D435i de cima da cabeça; antiga: head_stereo_left)")
     ap.add_argument("--piper", default=str(__import__("pathlib").Path.home() / "wla_testes/tts"))
     ap.add_argument("--voz", default="pt_BR-faber-medium.onnx", help="voz Piper (pasta --piper)")
     ap.add_argument("--fala-respostas", type=int, default=1, help="1 = o robô fala as respostas do ER-1 na conversa")
@@ -1153,20 +1430,27 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=200)
     ap.add_argument("--ouvido", type=int, default=1, help="1 = ouve 'Prometheus, ...' pelo microfone do robô (Whisper)")
     ap.add_argument("--sim-s", type=float, default=25.0, help="segundos esperando o 'sim' falado depois do plano")
-    ap.add_argument("--ouvir-ao-iniciar", type=int, default=0, help="1 = já começa ouvindo 'Prometheus' (padrão: "
+    ap.add_argument("--ouvir-ao-iniciar", type=int, default=1, help="1 = já começa ouvindo 'Prometheus' (padrão: "
                     "desligado, liga na chave da página)")
     ap.add_argument("--ip-local", default="192.168.123.165", help="IP da PGX na rede do robô (multicast do microfone)")
     ap.add_argument("--led-voz", type=int, default=1, help="1 = a luz do rosto mostra acordou/pensando/falando")
     ap.add_argument("--memoria-db", default=str(__import__("pathlib").Path.home() / "er1_memoria/memoria.db"),
                     help="a memória do ER-1 (memoria_er1.py)")
     ap.add_argument("--mapa", default="http://127.0.0.1:8603", help="mapa_ocupacao.py (o lidar)")
-    ap.add_argument("--saida-voz", default="auto", choices=("auto", "robo", "pagina", "ambos"),
+    ap.add_argument("--saida-voz", default="robo", choices=("auto", "robo", "pagina", "ambos"),
                     help="onde ele fala (auto = por onde foi perguntado)")
     ap.add_argument("--voz-navegador", type=int, default=1, help="1 = a voz também toca na página (/voz.wav)")
     ap.add_argument("--tts-url", default="http://127.0.0.1:8099", help="voz Kokoro (voz_kokoro.py); vazio = só Piper")
     ap.add_argument("--tts-voz", default="pm_alex", help="pm_alex | pm_santa | pf_dora (Kokoro) | faber (Piper fluido)")
     ap.add_argument("--tts-vel", type=float, default=1.05, help="velocidade da fala")
     ap.add_argument("--stream", type=int, default=1, help="1 = fala frase a frase enquanto o ER-1 gera")
+    ap.add_argument("--agente", type=int, default=1, help="15/11: 1 = o AGENTE conversa e age (cena + mapa, sem plano "
+                    "fixo); 0 = fluxo antigo (plano + CONFIRMAR)")
+    ap.add_argument("--passos-wla", default="1,2,3", help="passos do café que o WLA carregado sabe (os outros: pede ajuda)")
+    ap.add_argument("--agente-sim", default="", help="TESTE sem robô: pasta das fotos da mesa NO SERVIDOR do ER-1 "
+                    "(mundo simulado de testa_agente_er1.py)")
+    ap.add_argument("--agente-sim-onde", default="Centro da Sala")
+    ap.add_argument("--agente-sim-local", default="", help="TESTE: a mesma pasta de fotos neste PC (para /cam.jpg)")
     a = ap.parse_args()
     o = Orquestrador(a)
 
@@ -1199,9 +1483,13 @@ def main():
                                    "plano": [PT[p] for p in o.plano], "habilidades": [PT[h] for h in HABILIDADES],
                                    "pendente": pend, "liberado": o.esta_liberado(), "retry": o.retry is not None,
                                    "wla": o.wla_online(), "voz_executa": o.voz_liberada(),
-                                   "robo": o.robo_ligado(), "audio_n": o.audio_n, "voz": o.voz, "saida_voz": o.saida_voz,
+                                   "robo": o.robo_ligado() or bool(a.agente_sim), "audio_n": o.audio_n, "voz": o.voz, "saida_voz": o.saida_voz,
+                                   "agente": None if o.agente is None else {"ocupado": o.agente.ocupado()},
+                                   "cena": o._cena_json(),
+                                   "pedido_ir": getattr(getattr(o.agente, "corpo", None), "pedido_ir", None),
                                    "ouvido": None if o.ouvido is None else {
                                        "ligado": o.ouvido.ligado, "pronto": o.ouvido.pronto(), "pacotes": o.ouvido.pacotes,
+                                       "exige_nome": getattr(o.ouvido, "exige_nome", True),
                                        "ultimo": ("✅ " if o.ouvido.ultimo["ativou"] else "· ") + o.ouvido.ultimo["texto"]
                                        if o.ouvido.ultimo["texto"] else ""}})
             if self.path.startswith("/voz.wav"):
@@ -1228,9 +1516,22 @@ def main():
                 self.end_headers()
                 self.wfile.write(b)
                 return
+            if self.path.startswith("/cena.jpg") and o.agente is not None:   # 15/11: a foto que o ER-1 analisou
+                if a.agente_sim and a.agente_sim_local:
+                    return self._bin((Path(a.agente_sim_local) / o.agente.corpo.foto_mesa()).read_bytes(), "image/jpeg")
+                try:
+                    return self._bin(urllib.request.urlopen(f"{a.er1}/ultima.jpg", timeout=3).read(), "image/jpeg")
+                except Exception:  # noqa: BLE001
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+            if self.path.startswith("/cam.jpg") and a.agente_sim and a.agente_sim_local and o.agente is not None:
+                c = o.agente.corpo
+                foto = c.foto_mesa() if "mesa do caf" in c.mapa().onde_estou() else __import__("testa_agente_er1").SALA
+                return self._bin((Path(a.agente_sim_local) / foto).read_bytes(), "image/jpeg")
             if self.path.startswith("/cam.jpg"):
                 try:
-                    b = urllib.request.urlopen(f"{a.er1}/camera/head_stereo_left.jpg", timeout=2).read()
+                    b = urllib.request.urlopen(f"{a.er1}/camera/{a.camera_er1}.jpg", timeout=2).read()
                     self.send_response(200)
                     self.send_header("Content-Type", "image/jpeg")
                     self.send_header("Cache-Control", "no-store")
@@ -1241,6 +1542,13 @@ def main():
                     self.send_response(404)
                     self.end_headers()
                 return
+            if self.path.startswith(("/sala.json", "/sala_pose.json", "/sala_limpa")):   # 09/11: mapa_sala.py (:8605)
+                try:
+                    rota = "/limpa" if self.path.startswith("/sala_limpa") else self.path.split("?")[0]
+                    b = urllib.request.urlopen(f"http://127.0.0.1:8605{rota}", timeout=3).read()
+                except Exception:  # noqa: BLE001
+                    b = b'{"pronto": false}'
+                return self._bin(b, "application/json")
             if self.path.startswith(("/mapa.json", "/mapa_limpa", "/vivo_mapa.json")):   # 03/11: mapa_ocupacao.py
                 try:
                     rota = ("/mapa.json" if self.path.startswith("/mapa.json") else
@@ -1282,6 +1590,13 @@ def main():
                 threading.Thread(target=o.objetivo, args=(texto,), daemon=True).start()
             elif self.path == "/parar":
                 o.parar()
+            elif self.path == "/ir_visto" and o.agente is not None:      # 15/11: o Studio pegou o pedido de andar
+                p_ = getattr(o.agente.corpo, "pedido_ir", None)
+                if p_ and p_.get("id") == corpo.get("id"):
+                    p_["visto"] = True
+            elif self.path == "/chegou" and o.agente is not None:        # 15/11: o Studio terminou a rota
+                if hasattr(o.agente.corpo, "chegada"):
+                    o.agente.corpo.chegada[corpo.get("id")] = {"ok": bool(corpo.get("ok")), "msg": corpo.get("msg", "")}
             elif self.path == "/reset":
                 o.reset()
             elif self.path == "/confirma":
@@ -1293,6 +1608,10 @@ def main():
                 o.diz("sistema", "🎤 ouvindo 'Prometheus'" if o.ouvido.ligado else "🎤 ouvido desligado")
             elif self.path == "/libera_voz":
                 o.libera_voz(bool(corpo.get("sim")))
+            elif self.path == "/exige_nome" and o.ouvido is not None:   # 10/11: só com "Prometheus" ou qualquer fala
+                o.ouvido.exige_nome = bool(corpo.get("sim"))
+                o.diz("sistema", "🎤 respondo só quando me chamam de 'Prometheus'" if o.ouvido.exige_nome
+                      else "🎤 respondo a QUALQUER fala (sem precisar dizer 'Prometheus')")
             elif self.path == "/led":
                 c = (corpo.get("cor") or "#000000").lstrip("#")
                 o.led_base = tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
@@ -1320,9 +1639,14 @@ def main():
                 threading.Thread(target=o.fala, args=(texto, "você"), kwargs={"no_robo": True}, daemon=True).start()
             return self._json({"ok": True})
 
-    o.diz("sistema", "cabine do ER-1 pronta. Perguntar = conversa · Planejar = o ER-1 monta o plano (nada vai ao "
-                     "robô) · CONFIRMAR executa (precisa da chave 'robô liberado') · Falar = o robô fala o texto · "
-                     "PARAR a qualquer momento.")
+    if o.agente is not None:
+        o.diz("sistema", "Prometheus pronto (modo agente): é só conversar. Ele responde perguntas olhando a câmera e o "
+                         "mapa, e faz o que você pedir com o robô LIBERADO · PARAR a qualquer momento." +
+              (" · TESTE: mundo simulado com fotos reais da mesa" if a.agente_sim else ""))
+    else:
+        o.diz("sistema", "cabine do ER-1 pronta. Perguntar = conversa · Planejar = o ER-1 monta o plano (nada vai ao "
+                         "robô) · CONFIRMAR executa (precisa da chave 'robô liberado') · Falar = o robô fala o texto · "
+                         "PARAR a qualquer momento.")
     print(f"🧠 cabine do ER-1 em http://0.0.0.0:{a.porta}  (ER-1 {a.er1}, cabine do robô {a.cabine})", flush=True)
     ThreadingHTTPServer(("0.0.0.0", a.porta), H).serve_forever()
 

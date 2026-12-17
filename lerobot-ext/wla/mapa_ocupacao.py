@@ -42,11 +42,16 @@ import zmq
 AQUI = Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI))
 from fk_g1 import NOMES, T_GARRA, FK, _eixo, _rpy  # noqa: E402
+from tato_dex3 import MaosDex3  # noqa: E402  (09/11: dedos + tato para o G1 3D da cabine)
 
 # mid360_joint do URDF (no torso_link) + o lidar está DE CABEÇA PARA BAIXO no G1 (medido 03/11: o chão vem em z=+1,2)
 P_LIDAR = np.array([0.0002835, 0.00003, 0.41618])
 R_URDF = _rpy(0.0, 0.04014257279586953, 0.0)
 VIRADAS = {"rx": np.diag([1.0, -1.0, -1.0]), "ry": np.diag([-1.0, 1.0, -1.0])}
+# 09/11: o "lidar" da pose do SLAM da Unitree NÃO é o nosso lidar desvirado: falta essa rotação (medida casando a
+# inclinação do chão das nossas varreduras com a dos pontos da Unitree: roll -1,0°, pitch +2,25° — quase a inclinação de
+# montagem do URDF). T_mapa_lidar_nosso = T_mapa_lidar_unitree @ R_UNITREE_LIDAR. Sem ela o chão subia 25 cm em 6 m.
+R_UNITREE_LIDAR = _rpy(np.radians(-1.0), np.radians(2.25), 0.0)
 
 L_OCC, L_FREE, L_MIN, L_MAX, L_OCUPADO = 0.85, -0.4, -2.0, 3.5, 0.85   # 0,85 = p 0,7
 Z_OCC, Z_FREE = 0.32, -0.3     # 03/11: o estéreo pesa menos que o lidar: 3 acertos para marcar (2 deixavam os
@@ -54,20 +59,32 @@ Z_OCC, Z_FREE = 0.32, -0.3     # 03/11: o estéreo pesa menos que o lidar: 3 ace
 ELEV_MIN = -43.0               # graus: abaixo disso (borda do campo do MID-360) o lidar inventa pontos
 MAX_ENVIO = 150000   # cubos por /mapa.json (os mais certos primeiro)
 
+# 09/11: a D435i da cabeça. p_cam = RCL @ p_lidar + PCL, com p_lidar no quadro do lidar JÁ DESVIRADO (VIRADAS["rx"]),
+# calibrado com uma caixa na frente do robô (slam_lio/g1_lio_ponte/scripts/calibra_d435_lidar.py, GICP 6-DoF: 1,5 cm
+# de mediana na caixa). Intrínsecos de fábrica da cor 640x360 (o status da câmera manda os mesmos, se vier).
+RCL_D435 = np.array([[-0.03673, -0.99931, 0.00462], [-0.73245, 0.02377, -0.68040], [0.67982, -0.02838, -0.73282]])
+PCL_D435 = np.array([0.09302, 0.05520, -0.00168])
+K_D435 = {"fx": 451.28466796875, "fy": 451.039398193359, "cx": 325.845581054688, "cy": 188.622467041016,
+          "w": 640, "h": 360}
+
 
 class Robo:
     """lowstate (6001) numa thread: o último q29."""
 
     def __init__(self, ctx, ip):
-        self.q, self.t, self.rpy = None, 0.0, None
+        self.q, self.t, self.rpy, self._ativo = None, 0.0, None, True
         s = ctx.socket(zmq.SUB)
         s.setsockopt_string(zmq.SUBSCRIBE, "")
         s.setsockopt(zmq.RCVHWM, 2)
+        s.setsockopt(zmq.RCVTIMEO, 500)   # 09/11: para poder PARAR (o Studio reconecta com outro IP)
         s.connect(f"tcp://{ip}:6001")
         threading.Thread(target=self._laco, args=(s,), daemon=True).start()
 
+    def parar(self):
+        self._ativo = False
+
     def _laco(self, s):
-        while True:
+        while self._ativo:
             try:
                 m = json.loads(s.recv().decode("utf-8"))
                 m = m.get("data", m)
@@ -75,8 +92,11 @@ class Robo:
                 if m.get("imu_state"):
                     self.rpy = np.array(m["imu_state"]["rpy"], float)
                 self.t = time.time()
+            except zmq.Again:
+                continue
             except Exception:  # noqa: BLE001
                 time.sleep(0.01)
+        s.close(0)
 
     def q29(self):
         vivo = self.q is not None and time.time() - self.t < 1.0
@@ -236,6 +256,9 @@ class Mapa:
         self.corr, self.o_lidar = np.eye(3), np.zeros(3)   # 03/11: a correção viva da cabeça (IMU do lidar)
         self.imu = {"lidar_vivo": False}
         self.zed_amostra = None   # 03/11: (t, xyz mm int16, rgb uint8) para /vivo.json
+        self.R_lidar = None       # 09/11: a pose do lidar CRU na pelve (R com a virada e a correção viva), p/ a D435i
+        self.d435_px = None       # 09/11: (t, uv int16, z mm uint16) da profundidade, na foto da D435i
+        self.lidar_px = None      # 09/11: idem do lidar projetado na D435i (confere a calibração na imagem)
         self.colisao = np.zeros((0, 7))   # 03/11: as cápsulas do corpo (para a página desenhar)
         arq_cal = Path(a.calib).expanduser()
         if arq_cal.exists():
@@ -456,6 +479,55 @@ class Mapa:
                 "calibrado": self.cam is not None, "imu": self.imu}
 
 
+def laco_d435(a, mapa, robo, fk, periodo=0.25):
+    """09/11: a D435i da cabeça (cameras_wla_server --cabeca-realsense-crus: head_d435_raw + head_d435_depth em mm,
+    alinhada à cor) -> nuvem COM COR na pelve para o mundo 3D da cabine (mesmo formato da ZED: zed_amostra) e os pontos
+    na própria foto (d435_px). Só mostra: não entra no mapa de ocupação (a calibração câmera-lidar é nova)."""
+    sys.path.insert(0, str(AQUI.parent))
+    from robot.Scripts_Prometheus_int.sim.sensor_utils import ImageUtils, SensorClient
+    cli = SensorClient()
+    cli.start_client(server_ip=a.robo, port=5555)
+    ult, avisou = 0.0, False
+    while True:
+        try:
+            msg = cli.receive_message()
+            if time.time() - ult < periodo:
+                continue
+            ims = msg.get("images") or {}
+            if "head_d435_depth" not in ims or "head_d435_raw" not in ims or mapa.R_lidar is None:
+                continue
+            ult = time.time()
+            K = dict(K_D435, **((msg.get("status") or {}).get("intrinsecos") or {}))
+            Zmm = ImageUtils.decode_depth_image(ims["head_d435_depth"])
+            cor = ImageUtils.decode_image(ims["head_d435_raw"])
+            if not avisou:
+                print(f"📷 D435i: profundidade {Zmm.shape} {Zmm.dtype}, cor {cor.shape} -> nuvem no mundo 3D", flush=True)
+                avisou = True
+            Z = Zmm[::4, ::4].astype(np.float32) / 1000.0
+            v, u = np.mgrid[0:Z.shape[0], 0:Z.shape[1]] * 4
+            ok = (Z > 0.2) & (Z < 3.0)
+            Fc = np.c_[(u[ok] - K["cx"]) / K["fx"] * Z[ok], (v[ok] - K["cy"]) / K["fy"] * Z[ok], Z[ok]]
+            Pl = (Fc - PCL_D435) @ RCL_D435                               # no lidar desvirado
+            W = Pl @ (mapa.R_lidar @ VIRADAS[mapa.virada]).T + mapa.o_lidar  # na pelve
+            C = cor[::4, ::4][ok]
+            n = len(W)
+            if n:
+                k_ = np.random.default_rng().choice(n, min(6000, n), replace=False)
+                mapa.zed_amostra = (time.time(), np.round(W[k_] * 1000).astype(np.int16), C[k_].astype(np.uint8))
+                k2 = np.random.default_rng().choice(n, min(3000, n), replace=False)
+                mapa.d435_px = (time.time(), np.c_[u[ok], v[ok]][k2].astype(np.int16),
+                                np.round(Z[ok][k2] * 1000).astype(np.uint16))
+            mapa.zed_t = time.time()
+            n_d = getattr(mapa, "_n_d435", 0) + 1
+            if n_d >= 8:   # a taxa da nuvem da câmera para a legenda da cabine
+                mapa.taxa_zed = n_d / max(1e-3, mapa.zed_t - getattr(mapa, "_t_d435", mapa.zed_t - 2))
+                mapa._t_d435, n_d = mapa.zed_t, 0
+            mapa._n_d435 = n_d
+        except Exception as e:  # noqa: BLE001
+            print(f"⚠️  D435i: {e}", flush=True)
+            time.sleep(1.0)
+
+
 def laco_zed(a, mapa, robo, fk, periodo=0.25):
     """03/11: o estéreo da ZED no mapa — profundidade retificada (estereo_zed.py), a disparidade e a pose da
     calibração, a cada ~0,25 s; raios a partir da câmera (peso menor que o lidar)."""
@@ -530,6 +602,7 @@ def main():
     ap.add_argument("--carrega", type=int, default=1)
     ap.add_argument("--calib", default="~/mapas/calib_lidar_camera.json", help="calibra_lidar_camera.py")
     ap.add_argument("--zed", type=int, default=1, help="1 = o estéreo da ZED entra no mapa (precisa da calibração)")
+    ap.add_argument("--d435", type=int, default=1, help="1 = nuvem com cor da D435i da cabeça no mundo 3D da cabine")
     a = ap.parse_args()
     ctx = zmq.Context.instance()
     fk, robo, mapa = FK(), Robo(ctx, a.robo), Mapa(a)
@@ -543,12 +616,14 @@ def main():
         a.virada = "rx"
         if a.zed:
             threading.Thread(target=laco_zed, args=(a, mapa, robo, fk), daemon=True, name="zed").start()
+    if a.d435:
+        threading.Thread(target=laco_d435, args=(a, mapa, robo, fk), daemon=True, name="d435").start()
     sub = ctx.socket(zmq.SUB)
     sub.setsockopt_string(zmq.SUBSCRIBE, "")
     sub.setsockopt(zmq.RCVHWM, 4)
     sub.setsockopt(zmq.RCVTIMEO, 2000)
     sub.connect(f"tcp://{a.robo}:5558")
-    estado = {"juntas": {}, "vivo": False, "lidar_t": 0.0}
+    estado = {"juntas": {}, "vivo": False, "lidar_t": 0.0, "maos": MaosDex3(ctx, a.robo)}
     _sobe_http(a.porta, mapa, estado)
     print(f"🗺  mapa de ocupação em http://0.0.0.0:{a.porta}/mapa.json (lidar {a.robo}:5558, juntas :6001)", flush=True)
     t_an = t_salva = t_taxa = time.time()
@@ -589,6 +664,18 @@ def main():
         else:
             mapa.imu = {"lidar_vivo": False}
         R, mapa.o_lidar = mapa.corr @ R, o
+        mapa.R_lidar = R
+        # 09/11: o lidar projetado na foto da D435i (a página desenha sobre a câmera para conferir a calibração)
+        Pc = (P[:, :3] @ VIRADAS[mapa.virada].T) @ RCL_D435.T + PCL_D435
+        K = K_D435
+        ok = Pc[:, 2] > 0.2
+        u = K["fx"] * Pc[ok, 0] / Pc[ok, 2] + K["cx"]
+        v = K["fy"] * Pc[ok, 1] / Pc[ok, 2] + K["cy"]
+        den = (u >= 0) & (u < K["w"]) & (v >= 0) & (v < K["h"])
+        if den.any():
+            kk = np.random.default_rng().choice(int(den.sum()), min(3000, int(den.sum())), replace=False)
+            mapa.lidar_px = (time.time(), np.c_[u[den], v[den]][kk].astype(np.int16),
+                             np.round(Pc[ok][den][kk, 2] * 1000).astype(np.uint16))
         if mapa.cam is not None:   # sem a faixa de baixo do campo (lidar de pé: y e z trocam de sinal)
             up = P[:, :3] * np.float32([1, -1, -1])
             P = P[np.degrees(np.arctan2(up[:, 2], np.hypot(up[:, 0], up[:, 1]))) > ELEV_MIN]
@@ -615,6 +702,16 @@ def main():
             t_salva = agora
 
 
+def _pontos_camera(mapa):
+    """09/11: os pontos da profundidade e do lidar na foto da D435i (u, v em pixels de 640x360; z em mm)."""
+    out = {"w": K_D435["w"], "h": K_D435["h"]}
+    for nome, x in (("profundidade", mapa.d435_px), ("lidar", mapa.lidar_px)):
+        if x is not None and time.time() - x[0] < 2:
+            out[nome] = {"uv_b64": base64.b64encode(x[1].tobytes()).decode(),
+                         "z_b64": base64.b64encode(x[2].tobytes()).decode()}
+    return out
+
+
 def _sobe_http(porta, mapa, estado):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -623,7 +720,10 @@ def _sobe_http(porta, mapa, estado):
         def do_GET(self):
             if self.path.startswith("/vivo.json"):   # 03/11: leve (a página pede a ~4 Hz): juntas + a ZED com cor
                 z = mapa.zed_amostra
-                d = {"t": time.time(), "juntas": estado["juntas"], "robo_vivo": estado["vivo"],
+                maos = estado["maos"]   # 09/11: os DEDOS (antes iam sempre 0) e o tato das 9 almofadas
+                d = {"t": time.time(), "juntas": {**estado["juntas"], **maos.juntas_urdf()}, "robo_vivo": estado["vivo"],
+                     "tato": maos.tato(),
+                     "pontos_camera": _pontos_camera(mapa),
                      "colisao": np.round(mapa.colisao, 3).tolist(),
                      "zed": None if z is None or time.time() - z[0] > 2 else
                      {"t": z[0], "mm_b64": base64.b64encode(z[1].tobytes()).decode(), "rgb_b64": base64.b64encode(z[2].tobytes()).decode()}}
@@ -631,7 +731,8 @@ def _sobe_http(porta, mapa, estado):
                 mapa.limpa()
                 d = {"ok": True}
             elif self.path.startswith("/mapa.json"):
-                d = mapa.json(estado["juntas"], estado["vivo"], time.time() - estado["lidar_t"] < 1.0)
+                d = mapa.json({**estado["juntas"], **estado["maos"].juntas_urdf()}, estado["vivo"],
+                              time.time() - estado["lidar_t"] < 1.0)
             else:
                 self.send_response(404)
                 self.end_headers()

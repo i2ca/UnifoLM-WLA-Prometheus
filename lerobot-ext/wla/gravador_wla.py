@@ -92,7 +92,11 @@ class Gravador:
             "base_fim": np.round(np.asarray(a["action.base_command"])[0, -1], 3).tolist(),
             "trava": {k: trava.get(k) for k in ("panico", "motivo")},
         }
-        self.jsonl.write(json.dumps(linha) + "\n")
+        o = tr.get("ordem_er1")
+        if o:   # 16/11 (--orquestra): a instrução que o WLA recebeu foi a ORDEM do ER-1 (e tudo o que ele respondeu)
+            linha["tarefa"], linha["frase"] = tr["frase"], o["ordem"]
+            linha["er1"] = {k: v for k, v in o.items() if k not in ("tarefa",)}
+        self.jsonl.write(json.dumps(linha, default=float) + "\n")
         self.jsonl.flush()
 
     def fecha(self):

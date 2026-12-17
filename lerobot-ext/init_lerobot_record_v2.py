@@ -436,6 +436,11 @@ import lerobot.scripts.lerobot_record as _lr
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
 _fase = {"atual": None, "pular_reset": False}
+
+# 04/11: o 1o episodio NAO comeca sozinho. O script sobe com a teleoperacao funcionando mas SEM gravar ("espera"),
+# e o episodio 1 so' comeca quando o operador aperta A (antes era preciso apertar B para descartar o que tinha
+# comecado a gravar enquanto se colocava o VR). False volta ao comportamento antigo do lerobot.
+ESPERAR_A_NO_INICIO = True
 _orig_record_loop = _lr.record_loop
 
 # HUD DA GRAVAÇÃO (02/10): o XRG1Arm lê `__main__.hud_gravacao` e mostra no VR o episódio atual, quantos já
@@ -452,6 +457,20 @@ def _record_loop_fase(*args, **kw):
     ev = kw.get("events")
     if fase == "episodio":
         _fase["ds"] = kw["dataset"]
+        if ESPERAR_A_NO_INICIO and not _fase.get("iniciado"):
+            _fase["iniciado"] = True
+            if ev is not None:
+                ev["exit_early"] = False
+            _fase["atual"] = "espera"
+            hud_gravacao.update(ep=kw["dataset"].num_episodes + 1, salvos=kw["dataset"].num_episodes, fase="espera")
+            print("\n   ⏸️  PRONTO, SEM GRAVAR — teleopere a vontade; aperte A para COMECAR o episodio "
+                  f"{kw['dataset'].num_episodes + 1}", flush=True)
+            try:
+                _orig_record_loop(*args, **{**kw, "dataset": None, "control_time_s": 1e9})
+            finally:
+                _fase["atual"] = None
+            if ev is not None and ev.get("stop_recording"):
+                return
     if fase == "arrumar":
         longo = float(kw.get("control_time_s") or 0) > 60
         if _fase["pular_reset"] and not longo:
@@ -493,6 +512,14 @@ def _evento_gravacao(tipo):
     fase = _fase["atual"]
     if fase is None:
         print(f"\n   ⏳ [{tipo}] ignorado: salvando o episódio anterior — espere começar o próximo", flush=True)
+        return
+    if fase == "espera":
+        if tipo == "discard":
+            print("\n   ⏸️  [descartar] ainda nao comecou a gravar — aperte A para comecar", flush=True)
+            return
+        print("\n   ▶ COMECANDO a gravar o episodio", flush=True)
+        _hud_aviso(f"GRAVANDO EP {hud_gravacao.get('ep') or 1}", "verde")
+        ev["exit_early"] = True
         return
     if tipo == "discard" and fase == "arrumar" and _fase.get("salvo_cedo"):
         print("\n   ⚠️ [descartar] este episódio JÁ foi salvo — descarte DURANTE o episódio (B antes do A)", flush=True)
@@ -561,6 +588,18 @@ if __name__ == "__main__":
     if "--config_path" not in str(cli_args):
         print("\n[ERRO]: O argumento '--config_path' é obrigatório.")
         sys.exit(1)
+
+    # 04/11: --posicoes=13x5 -> o HUD mostra "POS k/13 PEGADA j/5" (k e j saem do numero de episodios salvos).
+    for arg in list(sys.argv):
+        if arg.startswith("--posicoes="):
+            sys.argv.remove(arg)
+            try:
+                _np, _pp = (int(v) for v in arg.split("=", 1)[1].lower().split("x"))
+                hud_gravacao["posicoes"] = (_np, _pp)
+                print(f"[HUD]: {_np} posicoes x {_pp} pegadas = {_np * _pp} episodios", flush=True)
+            except ValueError:
+                print(f"[ERRO]: {arg} -- use --posicoes=13x5", flush=True)
+                sys.exit(1)
 
     force_sim = "--sim" in cli_args or "--simulation=true" in cli_args
     if "--sim" in sys.argv: sys.argv.remove("--sim")

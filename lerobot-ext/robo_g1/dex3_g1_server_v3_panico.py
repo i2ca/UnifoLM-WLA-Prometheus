@@ -253,6 +253,7 @@ class Trava:
         self.botao_ok = bool(args.sem_botao)
         self.desde_ok = time.time() if args.sem_botao else None
         self.pedido_rearme = False
+        self.aperto = {}            # 12/11: aperto firme da Dex3 (tempo no limite por motor)
         self.lowstate = None
         self.maos = {}
         self.ultimo_corpo = None
@@ -349,6 +350,22 @@ class Trava:
                     print(f"[Loco] falha ao parar na emergência: {e}", flush=True)
             threading.Thread(target=_para, daemon=True).start()
             print("🛑 EMERGÊNCIA: robô PARADO (locomoção zerada); comandos de andar RECUSADOS até rearmar.", flush=True)
+
+        # 10/11: a NAVEGAÇÃO da Unitree (ir até um ponto, slam_unitree.py ponte :5573) também para — pausa (1201).
+        # Sem isso ela seguiria mandando o robô andar até o destino mesmo com a locomoção zerada uma vez.
+        def _pausa_nav():
+            try:
+                s = zmq.Context.instance().socket(zmq.REQ)
+                s.setsockopt(zmq.RCVTIMEO, 3000)
+                s.setsockopt(zmq.LINGER, 0)
+                s.connect("tcp://127.0.0.1:5573")
+                s.send_string(json.dumps({"acao": "pausar"}))
+                s.recv()
+                s.close()
+                print("🛑 navegação da Unitree PAUSADA", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"[nav] não consegui pausar a navegação (ponte do SLAM fora?): {e}", flush=True)
+        threading.Thread(target=_pausa_nav, daemon=True).start()
         if self.alerta is not None:
             self.alerta.bloqueado()
         return True
@@ -448,10 +465,42 @@ class Trava:
                 m["tau"] = 0.0
                 m["kp"] = min(float(m.get("kp", 0.0)), self.a.kp_mao)
                 novos.append(q)
+                if self.a.tau_mao > 0 and m["kp"] > 0:
+                    self._aperto_firme(lado, k, m, agora, dt)
             self.q_mao_env[lado] = novos
             self.t_mao_env[lado] = agora
             self.ultimo_mao[lado] = data
             return data
+
+    def _aperto_firme(self, lado, k, m, agora, dt):
+        """12/11: APERTO FIRME SEM ESTRESSAR O MOTOR. Antes: kp baixo (0,5) = pinça sem força; kp alto com o alvo
+        longe do dedo = motor parado fazendo força máxima até desligar por proteção. Aqui o ganho sobe (--kp-mao-firme,
+        --kd-mao-firme) e a FORÇA é que tem teto: o alvo mandado ao motor nunca fica mais longe do dedo MEDIDO do que
+        tau/kp, então o torque de aperto é no máximo --tau-mao, aperte o gatilho o quanto apertar. O teto ainda cai
+        (a) para --tau-mao-segura depois de --pico-mao segundos apertando no limite (segurar pede menos que fechar) e
+        (b) com a temperatura do motor, de 100% em --temp-mao até 30% em --temp-mao + 15 °C."""
+        msg = self.maos.get(lado)
+        if msg is None:
+            return
+        try:
+            q_med = float(msg.motor_state[k].q)
+            temp = max(float(t) for t in msg.motor_state[k].temperature)
+        except Exception:  # noqa: BLE001
+            return
+        kp = self.a.kp_mao_firme
+        est = self.aperto.setdefault((lado, k), {"t_lim": 0.0})
+        teto = self.a.tau_mao
+        if est["t_lim"] > self.a.pico_mao:
+            teto = min(teto, self.a.tau_mao_segura)
+        teto *= max(0.3, min(1.0, 1.0 - 0.7 * (temp - self.a.temp_mao) / 15.0))
+        folga = teto / kp
+        q = float(m["q"])
+        no_limite = abs(q - q_med) >= 0.9 * folga
+        # tempo apertando no limite: sobe enquanto está no limite, desce 2x mais rápido quando alivia
+        est["t_lim"] = est["t_lim"] + dt if no_limite else max(0.0, est["t_lim"] - 2.0 * dt)
+        m["q"] = max(q_med - folga, min(q_med + folga, q))
+        m["kp"], m["kd"] = kp, max(float(m.get("kd", 0.0)), self.a.kd_mao_firme)
+        est["teto"], est["temp"] = teto, temp
 
     # ── threads ──
     def inicia(self, ctx, lowcmd_pub, crc, left_pub, right_pub):
@@ -1021,6 +1070,14 @@ def main():
                              "que o PC mandar, limitado)")
     parser.add_argument("--vel-mao", type=float, default=1.0, help="rad/s máx. dos dedos Dex3")
     parser.add_argument("--kp-mao", type=float, default=1.0, help="teto de kp dos dedos Dex3")
+    parser.add_argument("--tau-mao", type=float, default=0.0,
+                        help="12/11: APERTO FIRME — Nm, teto do torque de aperto de cada motor da Dex3 (0 = desligado: "
+                             "vale só o --kp-mao, como antes)")
+    parser.add_argument("--tau-mao-segura", type=float, default=0.4, help="Nm, teto depois de --pico-mao s no limite")
+    parser.add_argument("--pico-mao", type=float, default=4.0, help="s que o aperto pode ficar no teto cheio")
+    parser.add_argument("--kp-mao-firme", type=float, default=1.5, help="kp dos dedos com o aperto firme (Unitree: 1,5)")
+    parser.add_argument("--kd-mao-firme", type=float, default=0.2, help="kd mínimo dos dedos com o aperto firme")
+    parser.add_argument("--temp-mao", type=float, default=50.0, help="°C: acima disso o teto de torque começa a cair")
     parser.add_argument("--gpio-entrada", default="PCC.03", help="GPIO6 da Unitree (pino 130 do NX)")
     parser.add_argument("--gpio-saida", default="PI.04", help="GPIO4 da Unitree (pino 234 do NX)")
     parser.add_argument("--sem-botao", action="store_true", help="SEM pânico físico — só para bancada")

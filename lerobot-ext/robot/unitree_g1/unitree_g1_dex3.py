@@ -96,6 +96,13 @@ class UnitreeG1Dex3Config(UnitreeG1Config):
     # profundidade e a câmera de pulso da 5556. Muda o schema do dataset.
     cameras_wla: bool = False
     cameras_wla_estereo: bool = True   # grava também o olho direito da ZED
+    # 12/11: SEM A ZED (desde 05/11 a cabeça é a D435i, que publica head_stereo_left + head_depth e NÃO tem olho
+    # direito): use cameras_wla_estereo: false e cameras_wla_profundidade: true. A head_depth é a profundidade MEDIDA,
+    # já colorida (turbo, 1/Z de 0,3 a 1,2 m) — a mesma imagem que o WLA v7+ recebe como observation.images.head_depth.
+    cameras_wla_profundidade: bool = False
+    # 12/11: grava também a câmera de CIMA da cabeça (head_panoramica, a D435i que o ER-1 usa; 640x360). Ela vê o fundo
+    # da mesa e por cima do coador/chaleira, que a de baixo não vê. Precisa do init com --panoramica (já é o padrão).
+    cameras_wla_panoramica: bool = False
     # Grava no vetor de AÇÃO os comandos de andar do teleop (base.vx, base.vy, base.vyaw — m/s e rad/s,
     # 0 parado), como o action.base_command do dataset da Unitree. Não são juntas: o robô os ignora ao
     # executar (quem anda é o LocoClient, pela porta 6005). Muda o schema do dataset (30/09).
@@ -140,12 +147,16 @@ class UnitreeG1Dex3Config(UnitreeG1Config):
         if not self.cameras and self.cameras_wla:
             from lerobot.cameras.zmq.configuration_zmq import ZMQCameraConfig
             nomes = ["head_stereo_left"] + (["head_stereo_right"] if self.cameras_wla_estereo else []) + \
-                    ["wrist_left", "wrist_right"]
+                    (["head_depth"] if self.cameras_wla_profundidade else []) + ["wrist_left", "wrist_right"]
             self.cameras = {
                 n: ZMQCameraConfig(server_address=self.robot_ip, port=5555, camera_name=n, width=640, height=480,
                                    warmup_s=5, timeout_ms=10000)
                 for n in nomes
             }
+            if self.cameras_wla_panoramica:
+                self.cameras["head_panoramica"] = ZMQCameraConfig(
+                    server_address=self.robot_ip, port=5555, camera_name="head_panoramica", width=640, height=360,
+                    warmup_s=5, timeout_ms=10000)
 
         # Adiciona as câmeras ZMQ ao LeRobot usando as variáveis dinâmicas
         if not self.cameras:

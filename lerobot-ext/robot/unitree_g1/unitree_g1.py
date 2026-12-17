@@ -528,7 +528,8 @@ class UnitreeG1(Robot):
         """
         features = {}
         for cam in self.cameras:
-            canais = 1 if cam.endswith("depth") else 3
+            # 13/11: a head_depth (formato WLA) é a profundidade JÁ COLORIDA (turbo, 3 canais): vídeo RGB comum
+            canais = 1 if cam.endswith("depth") and cam != "head_depth" else 3
             features[cam] = (self.config.cameras[cam].height, self.config.cameras[cam].width, canais)
         return features
 

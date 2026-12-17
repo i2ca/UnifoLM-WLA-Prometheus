@@ -7,6 +7,8 @@
 WLA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UNIFOLM_WLA="${UNIFOLM_WLA:-$HOME/DEV/unifolm-wla}"
 PY="${WLA_PY:-$HOME/miniforge3/envs/wla/bin/python}"
+# 09/11: a PGX nem sempre tem internet: os modelos saem do cache local
+export HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-1} TRANSFORMERS_OFFLINE=${TRANSFORMERS_OFFLINE:-1}
 for p in $(pgrep -f "python.*er1_pergunt[a].py"); do kill "$p"; done
 sleep 2
 cd "$UNIFOLM_WLA" || exit 1

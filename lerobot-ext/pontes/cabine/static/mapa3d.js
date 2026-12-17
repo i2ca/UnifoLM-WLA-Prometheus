@@ -39,7 +39,7 @@ export class CamadaMapa {
     this.colCil = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 14, 1, true), matCol, 64);
     this.colEsf = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 14, 10), matCol, 160);
     for (const m of [this.colCil, this.colEsf]) { m.count = 0; m.frustumCulled = false; cena.add(m); }
-    this.verColisao = true;
+    this.verColisao = false;   // 09/11: desligado de início (botão "colisão" na cabine)
   }
   desenhaColisao(C) {
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), y = new THREE.Vector3(0, 1, 0);
@@ -67,6 +67,7 @@ export class CamadaMapa {
       const pos = new Float32Array(mm.length), col = new Float32Array(rgb.length);
       for (let i = 0; i < mm.length; i++) pos[i] = mm[i] / 1000;
       for (let i = 0; i < rgb.length; i++) col[i] = rgb[i] / 255;
+      this.zedGeo.dispose();   // 04/11: libera os buffers antigos da GPU (vazavam ~4x por segundo)
       this.zedGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       this.zedGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     }
@@ -74,13 +75,16 @@ export class CamadaMapa {
     this.desenhaColisao(V?.colisao);
     return V;
   }
-  set visivel(v) { this.cubos.visible = v; this.ded.visible = v; this.crua.visible = v && this.verCrua !== false; this.mesa.visible = v && !!this.D?.mesa; }
+  // 09/11: os CUBOS (mapa de ocupação, em ajuste) e a nuvem crua do lidar ligam separados; cubos desligados de início
+  set visivel(v) { const c = v && !!this.verCubos; this.cubos.visible = c; this.ded.visible = c; this.crua.visible = v && this.verCrua !== false; this.mesa.visible = c && !!this.D?.mesa; }
   async busca() {
     try { this.D = await (await fetch(this.url, {cache: 'no-store'})).json(); } catch (_) { this.D = null; return null; }
     const D = this.D; if (!D || !D.pronto || D.t === this.t) return D; this.t = D.t;
     const o = D.origem, s = D.vox;
     // 03/11: GROSSO -> FINO (multi_b64: i, j, k, lado): blocos de 8/4/2 cm onde ainda há poucas leituras, 1 cm onde já refinou
     const multi = D.multi_b64 && this.refino !== false;
+    if (!this.verCubos) { this.cubos.count = 0; this.ded.count = 0; }   // desligados: nem monta os cubos
+    else {
     const I = multi ? Uint8Array.from(atob(D.multi_b64), ch => ch.charCodeAt(0))
             : D.ocupados_b64 ? Uint8Array.from(atob(D.ocupados_b64), ch => ch.charCodeAt(0)) : (D.ocupados || []);
     const passo = multi ? 4 : 3, n = Math.min(MAX, I.length / passo);
@@ -99,6 +103,8 @@ export class CamadaMapa {
     }
     this.ded.count = nd; this.ded.instanceMatrix.needsUpdate = true;
     if (this.cubos.instanceColor) this.cubos.instanceColor.needsUpdate = true;
+    }
+    this.cruaGeo.dispose();   // 04/11: idem
     this.cruaGeo.setAttribute('position', new THREE.Float32BufferAttribute(D.nuvem || [], 3));
     const M = D.mesa;
     if (M && M.borda_x_m != null) {
@@ -111,6 +117,54 @@ export class CamadaMapa {
   }
 }
 
+// 09/11: o MAPA DA SALA (wla/mapa_sala.py: nvblox + FAST-LIO2, :8605). A malha está no referencial da SALA; o grupo
+// recebe T_pelve_sala a ~4 Hz, então a sala fica parada no mundo e o G1 (na pelve) anda dentro dela. Cinza = lidar,
+// colorido = profundidade da D435i. O rastro é o caminho do corpo desde que o FAST-LIO ligou.
+export class CamadaSala {
+  constructor(cena) {
+    this.grupo = new THREE.Group(); this.grupo.matrixAutoUpdate = false; this.grupo.visible = false; cena.add(this.grupo);
+    this.geo = new THREE.BufferGeometry();
+    this.malha = new THREE.Mesh(this.geo, new THREE.MeshBasicMaterial({vertexColors: true, side: THREE.DoubleSide}));
+    this.malha.frustumCulled = false; this.grupo.add(this.malha);
+    this.rastroGeo = new THREE.BufferGeometry();
+    this.rastro = new THREE.Line(this.rastroGeo, new THREE.LineBasicMaterial({color: 0xffd23c}));
+    this.rastro.frustumCulled = false; this.grupo.add(this.rastro);
+    this.ver = true; this.t = 0; this.P = null; this.D = null;
+  }
+  async busca(url = 'sala.json') {   // a malha (pesada): só quando a versão mudou, no máximo a cada ~5 s
+    if (!this.ver || !this.P || this.P.malha_v === this.v || Date.now() - (this.tb || 0) < 5000) return this.D;
+    this.tb = Date.now(); this.v = this.P.malha_v;
+    let D; try { D = await (await fetch(url, {cache: 'no-store'})).json(); } catch (_) { return null; }
+    this.D = D; const m = D.malha; if (!m) return D;
+    const bytes = b64 => { const b = atob(b64), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
+    const v = new Int16Array(bytes(m.v_mm_b64).buffer), tri = new Uint32Array(bytes(m.tri_b64).buffer), cor = bytes(m.cor_b64);
+    const pos = new Float32Array(v.length), col = new Float32Array(cor.length);
+    for (let i = 0; i < v.length; i++) pos[i] = v[i] / 1000;
+    for (let i = 0; i < cor.length; i++) col[i] = cor[i] / 255;
+    this.geo.dispose();
+    this.geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    this.geo.setIndex(new THREE.BufferAttribute(tri, 1));
+    return D;
+  }
+  async buscaPose(url = 'sala_pose.json') {   // leve: a sala em volta do G1 e o rastro, ~4 Hz
+    let P; try { P = await (await fetch(url, {cache: 'no-store'})).json(); } catch (_) { P = null; }
+    this.P = P;
+    const T = P?.T_pelve_sala;
+    this.grupo.visible = !!(this.ver && T && P.lio_vivo);
+    if (T) { this.grupo.matrix.set(...T.flat()); this.grupo.matrixWorldNeedsUpdate = true; }
+    if (P?.rastro?.length > 1) { this.rastroGeo.dispose(); this.rastroGeo.setAttribute('position', new THREE.Float32BufferAttribute(P.rastro.flat(), 3)); }
+    return P;
+  }
+  resumo() {
+    const P = this.P, D = this.D;
+    if (!P) return 'sala: sem o serviço (mapa_sala.py :8605)';
+    if (!P.lio_vivo) return 'sala: FAST-LIO parado';
+    const c = P.T_sala_corpo ? P.T_sala_corpo.map(r => r[3]) : [0, 0, 0];
+    return `sala (nvblox + FAST-LIO): robô em (${c[0].toFixed(2)}, ${c[1].toFixed(2)}) m · ${D?.malha ? Math.round(D.malha.n_tri / 1000) + ' mil triângulos' : 'montando'}${P.cam_viva ? ' · câmera ok' : ' · câmera parada'}`;
+  }
+}
+
 // texto curto para a legenda: pontos/s, cubos, mesa e a menor folga
 export function resumoMapa(D) {
   if (!D || !D.pronto) return 'mapa do lidar: sem o serviço (mapa_ocupacao.py)';
@@ -119,9 +173,9 @@ export function resumoMapa(D) {
   const nomes = {mao_dir: 'mão dir.', mao_esq: 'mão esq.', punho_dir: 'punho dir.', punho_esq: 'punho esq.', cotovelo_dir: 'cotovelo dir.', cotovelo_esq: 'cotovelo esq.'};
   const m = D.mesa ? `mesa ${(D.mesa.altura_pelvis_m * 100).toFixed(0)} cm da pelve, borda a ${D.mesa.borda_x_m != null ? (D.mesa.borda_x_m * 100).toFixed(0) + ' cm' : '?'}` : 'mesa: procurando';
   const fo = f.length ? ` · mais perto: ${nomes[f[0][0]] || f[0][0]} a ${(f[0][1] * 100).toFixed(0)} cm` : '';
-  const zed = (D.motor || '').includes('só o lidar') ? ' (só o lidar, nvblox)' : D.calibrado ? (D.zed_vivo ? ` + ZED ${D.zed_hz} Hz` : ' (ZED parada)') : ' (sem calibração)';
+  const zed = (D.motor || '').includes('só o lidar') ? ' (só o lidar, nvblox)' : D.zed_vivo ? ` + câmera ${D.zed_hz} Hz` : ' (câmera parada)';
   const imu = D.imu?.lidar_vivo ? ` · IMU do lidar ok (ajuste vivo ${D.imu.ajuste_vivo_graus}°)` : '';
-  return `${Math.round(D.pontos_s / 1000)} mil pontos/s${zed} · ${D.n_ocupados} cubos de ${Math.round(D.vox * 100)} cm${D.n_enviados < D.n_ocupados ? ` (${D.n_enviados} na tela)` : ''}${D.n_deduzidos ? ` + ${D.n_deduzidos} de tampo deduzido (lilás)` : ''}${D.niveis ? ` · blocos 8/4/2/1 cm: ${D.niveis[8]}/${D.niveis[4]}/${D.niveis[2]}/${D.niveis[1]}` : ''} · ${m}${fo}${imu}${D.robo_vivo ? '' : ' · sem juntas do robô'}`;
+  return `${Math.round(D.pontos_s / 1000)} mil pontos/s do lidar${zed} · ${D.n_ocupados} cubos (desligados) de ${Math.round(D.vox * 100)} cm${D.n_enviados < D.n_ocupados ? ` (${D.n_enviados} na tela)` : ''}${D.n_deduzidos ? ` + ${D.n_deduzidos} de tampo deduzido (lilás)` : ''}${D.niveis ? ` · blocos 8/4/2/1 cm: ${D.niveis[8]}/${D.niveis[4]}/${D.niveis[2]}/${D.niveis[1]}` : ''} · ${m}${fo}${imu}${D.robo_vivo ? '' : ' · sem juntas do robô'}`;
 }
 
 // mundo 3D inteiro (para a cabine do Prometheus): o G1 do URDF com as juntas do mapa + a camada do mapa
@@ -142,16 +196,20 @@ export async function montaMundo(caixa, {urdf = 'robo/g1_body29_hand14.urdf', in
     r.traverse(o => { if (o.isMesh) o.material = new THREE.MeshStandardMaterial({color: 0xa9b1c4, metalness: .35, roughness: .55}); });
     robo = r; cena.add(r);
   }, undefined, e => console.warn('URDF', e));
-  const camada = new CamadaMapa(cena);
+  const camada = new CamadaMapa(cena), sala = new CamadaSala(cena);
   function tamanho() { const w = caixa.clientWidth || 600, h = Math.round(w * 0.62); rend.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix(); }
   tamanho(); new ResizeObserver(tamanho).observe(caixa);
   (function anima() { requestAnimationFrame(anima); ctrl.update(); rend.render(cena, cam); })();
-  async function ciclo() { const D = await camada.busca(); if (info) info.textContent = resumoMapa(D); }
+  let ocupado = false;   // 04/11: um pedido do mapa por vez
+  async function ciclo() { if (ocupado) return; ocupado = true; try { const D = await camada.busca(); if (info) info.textContent = resumoMapa(D) + (info.dataset.sala ? ' · ' + info.dataset.sala : ''); } catch (_) {} finally { ocupado = false; } }
   async function rapido() {   // o G1 e a ZED a ~4 Hz (os cubos a 1 Hz)
-    const V = await camada.buscaVivo();
+    let V = null; try { V = await camada.buscaVivo(); } catch (_) {}
     if (robo && V?.juntas) for (const [n, q] of Object.entries(V.juntas)) if (robo.joints[n]) robo.joints[n].setJointValue(q);
     setTimeout(rapido, 250);
   }
-  ciclo(); setInterval(ciclo, 1000); rapido();
-  return {cena, camada};
+  let ocupadoSala = false;
+  async function cicloSala() { if (ocupadoSala) return; ocupadoSala = true; try { await sala.busca(); } finally { ocupadoSala = false; } }
+  async function poseSala() { await sala.buscaPose(); if (info) info.dataset.sala = sala.resumo(); setTimeout(poseSala, 250); }
+  ciclo(); setInterval(ciclo, 1000); rapido(); cicloSala(); setInterval(cicloSala, 2000); poseSala();
+  return {cena, camada, sala};
 }

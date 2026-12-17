@@ -146,6 +146,43 @@ voice_thread = threading.Thread(target=voice_commander_loop, daemon=True, name="
 voice_thread.start()
 
 # =========================================================================
+# 🦾 INJEÇÃO 4 (12/11): os braços começam ONDE ESTÃO, como na gravação
+# =========================================================================
+# O XRG1Arm nasce com todas as juntas em 0 e, travado, manda essa pose — no G1, 0 é o cotovelo a 90° com o
+# antebraço à frente: os braços iam para o "L" ao subir a teleoperação. Aqui (igual à injeção do
+# init_lerobot_record_v2.py) as juntas guardadas no teleop viram as MEDIDAS do robô antes da primeira ação;
+# o robô só se mexe depois de destravar no VR.
+from teleop.xr_g1_arm import XRG1Arm
+
+_semente = {"robo": None, "feito": False}
+_orig_get_obs_semente = UnitreeG1Dex3.get_observation
+_orig_get_action_semente = XRG1Arm.get_action
+
+
+def _get_obs_semente(self):
+    _semente["robo"] = self          # o laço lê a observação ANTES de pedir a ação
+    return _orig_get_obs_semente(self)
+
+
+def _get_action_semente(self):
+    low = getattr(_semente["robo"], "_lowstate", None)
+    if not _semente["feito"] and low is not None:
+        from robot.unitree_g1.g1_utils import G1_29_JointIndex
+        n = 0
+        for motor in G1_29_JointIndex:
+            chave = f"{motor.name}.q"
+            if chave in self.body_joints:
+                self.body_joints[chave] = float(low.motor_state[motor.value].q)
+                n += 1
+        _semente["feito"] = True
+        print(f"   🦾 teleoperação começa da pose ATUAL do robô ({n} juntas medidas) — não vai para o 'L'", flush=True)
+    return _orig_get_action_semente(self)
+
+
+UnitreeG1Dex3.get_observation = _get_obs_semente
+XRG1Arm.get_action = _get_action_semente
+
+# =========================================================================
 # INICIALIZAÇÃO OFICIAL DO LEROBOT
 # =========================================================================
 from lerobot.scripts.lerobot_teleoperate import main
