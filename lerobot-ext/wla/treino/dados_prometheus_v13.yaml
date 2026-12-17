@@ -1,0 +1,212 @@
+# 14/11/2026 V13: TODOS os nossos datasets Dex3 (11 tarefas), do base da Unitree, com as ordens do ER-1.
+# 13/11/2026 CAFE2: os 3 primeiros passos do café na mesa nova (pegar caneca 50 / caneca no coador 49 / caneca no X 50),
+# gravados com head_depth (colorida) já pronta e pressão das Dex3. Base = dados_prometheus_v9.yaml.
+# 04/11 V9: só os DOIS datasets COM TATO (pegar o copo 32 eps, ligar a chaleira sem tomada 25 eps), com a
+# pressão por almofada no estado (tato_v9.py: estado 60 -> 78). Pasta Prometheus_G1_Dex3_V9 = convertidos +
+# head_depth (profundidade_v7.py).
+target_fps: 30
+chunk_size: 30
+image_size: [336, 448]
+norm_type: "minmax_q"
+rel_norm_type: "zscore"
+state_norm_type: "minmax_q"
+gripper_norm_type: "minmax_q"
+data_base: "/home/mrwlker/unifolm_data"   # TROQUE: pasta com os datasets convertidos na máquina de treino
+cache_dir: "/data/mrwlker/unifolm_cache_v13"
+
+image_roles:
+  - "head_left"
+  - "head_depth"              # [NOVO] profundidade da ZED (vídeo gerado offline)
+  - "cam_wrist_left"
+  - "cam_wrist_right"
+
+datasets:
+  - name: "Prometheus_Cafe2"
+    data_path: "Prometheus_G1_Dex3_Cafe2/"   # cafe2 01..03 (tato + profundidade)
+    enabled: true
+    weight: 1.0
+    robot_type: "unitree"
+    source_fps: 30
+    arm_type: "dual_with_legs"
+    ee_format: "xyz_rpy"
+    multi_task: true
+    merge_left_right_ee_stats: true
+    precollected_stats_path: "unifolm_wla/dataloader/multi_source_dataset/stats"   # as da UNITREE (o base aprendeu com elas): não recalcular
+    image_keys:
+      - key: "observation.images.head_stereo_left"
+        role: "head_left"
+      - key: "observation.images.head_depth"   # [NOVO]
+        role: "head_depth"
+      - key: "observation.images.wrist_left"
+        role: "cam_wrist_left"
+      - key: "observation.images.wrist_right"
+        role: "cam_wrist_right"
+    action_keys:
+      left_ee_pose: "action.left_ee_pose_gripper_base"
+      right_ee_pose: "action.right_ee_pose_gripper_base"
+      left_fig6d: "action.left_fig6d"
+      right_fig6d: "action.right_fig6d"
+      waist_joint: "action.waist_action_joint"
+      base_command: "action.base_command"
+      left_leg: "action.left_leg"
+      right_leg: "action.right_leg"
+    state_keys:
+      left_ee_pose: "observation.state.left_ee_pose_gripper_base"
+      right_ee_pose: "observation.state.right_ee_pose_gripper_base"
+      left_fig6d: "observation.state.left_fig6d"
+      right_fig6d: "observation.state.right_fig6d"
+      waist_joint: "observation.state.waist_state_joint"
+      left_leg: "observation.state.left_leg"
+      right_leg: "observation.state.right_leg"
+      left_pressure: "observation.state.left_pressure"     # v9: 9 almofadas (tato_v9.py)
+      right_pressure: "observation.state.right_pressure"
+    relative_stats_key_map:
+      left_ee_pose: "left_ee_pose_gripper_base"
+      right_ee_pose: "right_ee_pose_gripper_base"
+    base_command_dims:
+      vx: 0
+      vy: 1
+      vw: 2
+      height: 3
+
+
+  - name: "Prometheus_V9"
+    data_path: "Prometheus_G1_Dex3_V9/"   # chaleira + copo (tato + profundidade)
+    enabled: true
+    weight: 1.0
+    robot_type: "unitree"
+    source_fps: 30
+    arm_type: "dual_with_legs"
+    ee_format: "xyz_rpy"
+    multi_task: true
+    merge_left_right_ee_stats: true
+    precollected_stats_path: "unifolm_wla/dataloader/multi_source_dataset/stats"   # as da UNITREE (o base aprendeu com elas): não recalcular
+    image_keys:
+      - key: "observation.images.head_stereo_left"
+        role: "head_left"
+      - key: "observation.images.head_depth"   # [NOVO]
+        role: "head_depth"
+      - key: "observation.images.wrist_left"
+        role: "cam_wrist_left"
+      - key: "observation.images.wrist_right"
+        role: "cam_wrist_right"
+    action_keys:
+      left_ee_pose: "action.left_ee_pose_gripper_base"
+      right_ee_pose: "action.right_ee_pose_gripper_base"
+      left_fig6d: "action.left_fig6d"
+      right_fig6d: "action.right_fig6d"
+      waist_joint: "action.waist_action_joint"
+      base_command: "action.base_command"
+      left_leg: "action.left_leg"
+      right_leg: "action.right_leg"
+    state_keys:
+      left_ee_pose: "observation.state.left_ee_pose_gripper_base"
+      right_ee_pose: "observation.state.right_ee_pose_gripper_base"
+      left_fig6d: "observation.state.left_fig6d"
+      right_fig6d: "observation.state.right_fig6d"
+      waist_joint: "observation.state.waist_state_joint"
+      left_leg: "observation.state.left_leg"
+      right_leg: "observation.state.right_leg"
+      left_pressure: "observation.state.left_pressure"     # v9: 9 almofadas (tato_v9.py)
+      right_pressure: "observation.state.right_pressure"
+    relative_stats_key_map:
+      left_ee_pose: "left_ee_pose_gripper_base"
+      right_ee_pose: "right_ee_pose_gripper_base"
+    base_command_dims:
+      vx: 0
+      vy: 1
+      vw: 2
+      height: 3
+
+
+  - name: "Prometheus_V7"
+    data_path: "Prometheus_G1_Dex3_V7/"   # caneca no coador, pegar caneca, pegar maçã (profundidade)
+    enabled: true
+    weight: 1.0
+    robot_type: "unitree"
+    source_fps: 30
+    arm_type: "dual_with_legs"
+    ee_format: "xyz_rpy"
+    multi_task: true
+    merge_left_right_ee_stats: true
+    precollected_stats_path: "unifolm_wla/dataloader/multi_source_dataset/stats"   # as da UNITREE (o base aprendeu com elas): não recalcular
+    image_keys:
+      - key: "observation.images.head_stereo_left"
+        role: "head_left"
+      - key: "observation.images.head_depth"   # [NOVO]
+        role: "head_depth"
+      - key: "observation.images.wrist_left"
+        role: "cam_wrist_left"
+      - key: "observation.images.wrist_right"
+        role: "cam_wrist_right"
+    action_keys:
+      left_ee_pose: "action.left_ee_pose_gripper_base"
+      right_ee_pose: "action.right_ee_pose_gripper_base"
+      left_fig6d: "action.left_fig6d"
+      right_fig6d: "action.right_fig6d"
+      waist_joint: "action.waist_action_joint"
+      base_command: "action.base_command"
+      left_leg: "action.left_leg"
+      right_leg: "action.right_leg"
+    state_keys:
+      left_ee_pose: "observation.state.left_ee_pose_gripper_base"
+      right_ee_pose: "observation.state.right_ee_pose_gripper_base"
+      left_fig6d: "observation.state.left_fig6d"
+      right_fig6d: "observation.state.right_fig6d"
+      waist_joint: "observation.state.waist_state_joint"
+      left_leg: "observation.state.left_leg"
+      right_leg: "observation.state.right_leg"
+    relative_stats_key_map:
+      left_ee_pose: "left_ee_pose_gripper_base"
+      right_ee_pose: "right_ee_pose_gripper_base"
+    base_command_dims:
+      vx: 0
+      vy: 1
+      vw: 2
+      height: 3
+
+
+  - name: "Prometheus_Medido"
+    data_path: "Prometheus_G1_Dex3_Medido_Dataset/"   # copo branco, copo no coador, maçã no X (só RGB)
+    enabled: true
+    weight: 1.0
+    robot_type: "unitree"
+    source_fps: 30
+    arm_type: "dual_with_legs"
+    ee_format: "xyz_rpy"
+    multi_task: true
+    merge_left_right_ee_stats: true
+    precollected_stats_path: "unifolm_wla/dataloader/multi_source_dataset/stats"   # as da UNITREE (o base aprendeu com elas): não recalcular
+    image_keys:
+      - key: "observation.images.head_stereo_left"
+        role: "head_left"
+      - key: "observation.images.wrist_left"
+        role: "cam_wrist_left"
+      - key: "observation.images.wrist_right"
+        role: "cam_wrist_right"
+    action_keys:
+      left_ee_pose: "action.left_ee_pose_gripper_base"
+      right_ee_pose: "action.right_ee_pose_gripper_base"
+      left_fig6d: "action.left_fig6d"
+      right_fig6d: "action.right_fig6d"
+      waist_joint: "action.waist_action_joint"
+      base_command: "action.base_command"
+      left_leg: "action.left_leg"
+      right_leg: "action.right_leg"
+    state_keys:
+      left_ee_pose: "observation.state.left_ee_pose_gripper_base"
+      right_ee_pose: "observation.state.right_ee_pose_gripper_base"
+      left_fig6d: "observation.state.left_fig6d"
+      right_fig6d: "observation.state.right_fig6d"
+      waist_joint: "observation.state.waist_state_joint"
+      left_leg: "observation.state.left_leg"
+      right_leg: "observation.state.right_leg"
+    relative_stats_key_map:
+      left_ee_pose: "left_ee_pose_gripper_base"
+      right_ee_pose: "right_ee_pose_gripper_base"
+    base_command_dims:
+      vx: 0
+      vy: 1
+      vw: 2
+      height: 3
+

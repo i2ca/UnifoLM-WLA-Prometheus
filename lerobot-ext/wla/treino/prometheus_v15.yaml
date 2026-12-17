@@ -1,0 +1,184 @@
+# v14 (25/11/2026): a RECEITA do v9 (frase do passo, sem ordens do ER-1) partindo do v9@1000 (o melhor no robô),
+# com os DADOS do v13 (cafe2 + v9 + v7 + medido). lr metade do v9, 6000 passos, GPU 0 da Athena.
+run_id: prometheus_v15
+run_root_dir: playground/Checkpoints
+seed: 42
+wandb_entity: prometheus-lcad
+wandb_project: unifolm_wla_finetune
+is_debug: false
+framework:
+  name: QwenMMDiT
+  qwenvl:
+    base_vlm: /path/to/UnifoLM-WLA-1.0-Base/tokenizer
+    attn_implementation: flash_attention_2
+    vl_hidden_dim: 2560
+  robot_state_projector:
+    enabled: true
+    input_dim: 120
+    projector_hidden_size: null
+    load_from: null
+  action_model:
+    action_model_type: DiT-L
+    hidden_size: 1024
+    add_pos_embed: true
+    max_seq_len: 1024
+    action_dim: 54
+    state_dim: 0
+    action_horizon: 30
+    repeated_diffusion_steps: 1
+    noise_beta_alpha: 1.5
+    noise_beta_beta: 1.0
+    noise_s: 0.999
+    num_timestep_buckets: 1000
+    num_inference_timesteps: 4
+    embodiment_types:
+    - unitree
+    diffusion_model_cfg:
+      cross_attention_dim: 2560
+      dropout: 0.2
+      final_dropout: true
+      interleave_self_attention: true
+      norm_type: ada_norm
+      num_layers: 16
+      num_attention_heads: 32
+      attention_head_dim: 48
+      output_dim: 1024
+      positional_embeddings: null
+datasets:
+  vla_data:
+    dataset_py: multi_source_datasets
+    data_config_path: unifolm_wla/dataloader/multi_source_dataset/configs/prometheus_v15.yaml
+    per_device_batch_size: 4
+    num_workers: 4
+trainer:
+  pretrained_checkpoint: /path/to/UnifoLM-WLA-1.0-Base/checkpoints/model.safetensors
+  is_resume: false
+  partir_de: playground/Checkpoints/prometheus_v14/checkpoints/steps_6000_model.safetensors
+  freeze_modules: ''
+  lora:
+    enabled: true
+    qwen_vl_interface:
+      enabled: true
+      r: 64
+      lora_alpha: 128
+      lora_dropout: 0.05
+      target_modules: .*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)
+      bias: none
+    action_model:
+      enabled: false
+  learning_rate:
+    base: 5.0e-05
+    qwen_vl_interface.model.model.language_model: 5.0e-05
+    qwen_vl_interface.model.robot_state_projector: 0.0001
+    action_model: 2.5e-05
+  max_train_steps: 2500
+  num_warmup_steps: 100
+  save_interval: 500
+  eval_interval: 2500
+  logging_frequency: 10
+  gradient_accumulation_steps: 2
+  gradient_clipping: 1.0
+  lr_scheduler_type: cosine_with_min_lr
+  scheduler_specific_kwargs:
+    min_lr: 1.0e-06
+  optimizer:
+    betas:
+    - 0.9
+    - 0.95
+    eps: 1.0e-08
+    weight_decay: 1.0e-08
+  save_format: safetensors
+  teste_curto: 200
+  v2:
+    split: /data/mrwlker/wla_v15/split.json
+    balanceia: 1.0
+    fontes:
+      Prometheus_Cafe3:
+        repete: 2.0
+    val_intervalo: 500
+    val_lotes: 24
+    val_lote: 4
+    val_cache: /data/mrwlker/wla_v15/val_v15.pt
+    pesos:
+      right_xyz_rotvec: 3.0
+      right_fig6d: 3.0
+      waist_joint: 1.5
+      left_xyz_rotvec: 0.5
+      left_fig6d: 0.1
+    texto_vazio: 0.0
+    frases:
+      Pick up the white mug.:
+      - Pick up the white mug from the side, with the right hand upright.
+      - Grasp the white mug from the side with the right hand upright and lift it.
+      - Pegue a caneca branca pelo lado, com a mão direita em pé.
+      - Pega a caneca branca e levanta.
+      - Agarra la taza blanca por el costado con la mano derecha y levántala.
+      Turn on the electric kettle by pressing its power switch with the right hand.:
+      - Press the power switch of the electric kettle with the right hand to turn
+        it on.
+      - 'Switch on the kettle: press its button down with the right hand.'
+      - Ligue a chaleira elétrica apertando o botão dela com a mão direita.
+      - Liga a chaleira.
+      - Enciende el hervidor eléctrico presionando su interruptor con la mano derecha.
+      Place the white mug under the coffee dripper.:
+      - Put the white mug you are holding under the coffee dripper and let go.
+      - Coloque a caneca branca embaixo do coador.
+      - Põe a caneca embaixo do coador.
+      Place the white mug on the X mark.:
+      - Put the white mug you are holding on top of the black X and let go.
+      - Coloque a caneca branca em cima do X.
+      - Põe a caneca no X.
+    rivais_extra:
+      Pick up the white mug.:
+      - Place the white mug on the X mark.
+      - Place the white mug under the coffee dripper.
+      - Turn on the electric kettle by pressing its power switch with the right hand.
+      Turn on the electric kettle by pressing its power switch with the right hand.:
+      - Pick up the white mug.
+      Place the white mug under the coffee dripper.:
+      - Place the white mug on the X mark.
+      Place the white mug on the X mark.:
+      - Place the white mug under the coffee dripper.
+    lingua_contraste:
+      prob: 0.5
+      peso: 1.0
+      margem: 0.2
+      comeca_em: 0
+    profundidade:
+      papel: head_depth
+      faixa_m:
+      - 0.3
+      - 1.2
+    aumento_imagem:
+      rotacao_graus: 3.0
+      desloca_frac: 0.04
+      brilho: 0.2
+      contraste: 0.2
+      saturacao: 0.2
+      tom: 0.03
+      ruido_std: 0.02
+      na_profundidade: false
+    desliga_camera:
+      punhos: 0.1
+      um_punho: 0.05
+      cabeca: 0.1
+      todas_pretas: 0.07
+      escura: 0.1
+      escura_brilho:
+      - 0.03
+      - 0.25
+      congelada: 0.1
+      congelada_s:
+      - 0.3
+      - 1.5
+  v9:
+    ganho_pressao: 2.0
+  cotreino:
+    jsonl: /data/mrwlker/wla_v2/vqa_v4/treino.jsonl
+    peso: 0.3
+    lote: 4
+  v13:
+    rotulos:
+      arquivos: /data/mrwlker/wla_er1/rotulos/*.jsonl
+      prob: 0.0
+      neutra: 0.0

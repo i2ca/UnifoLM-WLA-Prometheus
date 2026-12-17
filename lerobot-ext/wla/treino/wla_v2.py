@@ -18,6 +18,16 @@ from pathlib import Path
 import numpy as np
 import torch
 
+# v9 (04/11): com WLA_TATO=1 o estado ganha a pressão das mãos (tato_v9.py). Fica AQUI porque os leitores do
+# DataLoader (spawn) importam este módulo ao desempacotar o Balanceado -- monkeypatch feito só no processo
+# principal não chega neles.
+import os as _os
+if _os.environ.get("WLA_TATO") == "1":
+    import sys as _sys
+    if _os.getcwd() not in _sys.path:   # o clone do WLA (cwd) antes de importar o unifolm_wla
+        _sys.path.insert(0, _os.getcwd())
+    import tato_v9  # noqa: E402,F401
+
 # partes da ação unificada (54) — action_mapping.SLICES
 PESOS_PADRAO = {
     "left_xyz_rotvec": 1.0, "left_gripper": 0.5, "left_fig6d": 0.5,
@@ -276,14 +286,15 @@ class Balanceado(torch.utils.data.Dataset):
     (pickle) até os leitores, que são processos novos (spawn): um ajuste na CLASSE não chegava lá (21/10)."""
 
     def __init__(self, ds, mapa, frases=None, marcadores=None, papel_cabeca="head_left", treino=True, texto_vazio=0.0,
-                 distratores=None, aumento=None, desliga=None):
+                 distratores=None, aumento=None, desliga=None, rotulos=None):
         self.ds, self.mapa, self.frases = ds, mapa, frases or {}
+        self.rotulos = rotulos   # v13 (14/11): {"prob": p, "mapa": {dataset: {ep: [ordem do ER-1 a cada 1 s]}}}
         self.aumento, self.desliga = aumento, desliga   # v7: aumento de imagem e câmeras desligadas (só treino)
         self.distratores = distratores   # v5: {"banco": (N,3,L,L), "prob": 0.7, "max": 3}
         self.texto_vazio = texto_vazio   # CFG: fração das amostras com a frase VAZIA (o modelo aprende "sem frase")
         self.marcadores, self.papel, self.treino = marcadores, papel_cabeca, treino
         self.ep_quadro = None
-        if marcadores is not None:   # episódio e quadro de cada índice local (para achar o ponto do ER-1)
+        if marcadores is not None or rotulos:   # episódio e quadro de cada índice local (ponto / ordem do ER-1)
             self.nomes = [Path(td).name for td in ds._task_dirs]
             self.ep_quadro = []
             for d in ds._datasets:
@@ -351,6 +362,16 @@ class Balanceado(torch.utils.data.Dataset):
         if self.frases and item.get("task") in self.frases:
             v = self.frases[item["task"]]
             item["task"] = random.choice(v) if isinstance(v, (list, tuple)) else v   # lista = variações sorteadas
+        if self.rotulos and self.treino and random.random() < float(self.rotulos.get("prob", 0.7)):
+            nome, ep, fr = self.onde(j)   # v13: a ORDEM que o ER-1 deu para este segundo do episódio
+            lst = self.rotulos["mapa"].get(nome, {}).get(ep)
+            if lst:
+                o = lst[min(fr // int(self.rotulos.get("passo_q", 30)), len(lst) - 1)]
+                if o:
+                    item["task"] = o
+        # 16/11 (v13a2): parte das amostras com a FRASE NEUTRA do v13n — o mesmo modelo serve com e sem o orquestrador
+        if self.rotulos and self.treino and random.random() < float(self.rotulos.get("neutra", 0.0)):
+            item["task"] = "Follow the command of the high-level controller."
         if self.marcadores is not None:
             item = self.marca(item, j, sortear=self.treino)
             item.pop("cabeca_limpa", None)
@@ -365,20 +386,44 @@ class Balanceado(torch.utils.data.Dataset):
         return item
 
     def __getattr__(self, nome):   # normalização, estatísticas etc. vêm do dataset de dentro
-        if nome in ("ds", "mapa", "frases", "marcadores", "ep_quadro", "papel", "treino", "nomes", "cum", "texto_vazio", "distratores",
+        if nome in ("ds", "mapa", "frases", "rotulos", "marcadores", "ep_quadro", "papel", "treino", "nomes", "cum", "texto_vazio", "distratores",
                     "aumento", "desliga") \
                 or nome.startswith("__"):
             raise AttributeError(nome)
         return getattr(self.ds, nome)
 
 
+def carrega_rotulos_er1(arquivos, prob=0.7, passo_q=30):
+    """v13: os jsonl do rotula_wla_er1.py -> {"prob", "passo_q", "mapa": {dataset: {ep: [ordem a cada passo_q]}}}."""
+    import glob
+    import json
+    mapa, n = {}, 0
+    for arq in sorted(glob.glob(arquivos)):
+        for linha in open(arq):
+            j = json.loads(linha)
+            lst = mapa.setdefault(j["dataset"], {}).setdefault(int(j["episodio"]), [])
+            i = int(j["quadro"]) // passo_q
+            lst.extend([None] * (i + 1 - len(lst)))
+            lst[i] = j["instrucao"]
+            n += 1
+    for eps in mapa.values():   # buracos (quadro sem rótulo) herdam o vizinho anterior
+        for lst in eps.values():
+            for i in range(len(lst)):
+                if lst[i] is None and i > 0:
+                    lst[i] = lst[i - 1]
+    print(f"🗣️  ordens do ER-1: {n} em {sum(len(e) for e in mapa.values())} episódios de {len(mapa)} datasets "
+          f"(usadas em {prob:.0%} das amostras; no resto, a frase do passo)", flush=True)
+    return {"prob": prob, "passo_q": passo_q, "mapa": mapa}
+
+
 def instala_balanceamento(alfa=1.0, frases=None, marcadores=None, texto_vazio=0.0, distratores=None, aumento=None,
-                          desliga=None):
+                          desliga=None, rotulos=None):
     """Repete os quadros das tarefas menores: fator = (maior / tamanho) ** alfa (0 = sem repetir). frases: troca
     a frase da tarefa (ex.: "Pick up the white mug." -> "... from the side with the right hand upright.")."""
     from unifolm_wla.dataloader.multi_source_dataset import dataloader as DL
     if getattr(DL, "_balanceado", None) is not None or (alfa <= 0 and not frases and marcadores is None
-                                                        and not texto_vazio and not aumento and not desliga):
+                                                        and not texto_vazio and not aumento and not desliga
+                                                        and not rotulos):
         return
     if aumento:
         print(f"🎨 aumento de imagem: {aumento}", flush=True)
@@ -418,7 +463,7 @@ def instala_balanceamento(alfa=1.0, frases=None, marcadores=None, texto_vazio=0.
         print(f"⚖️  ENTRADA {getattr(ds.config, 'name', '?')}: {len(mapa)} amostras por época (alfa {a_}, repete {r_})",
               flush=True)
         return Balanceado(ds, mapa, frases, marcadores, texto_vazio=texto_vazio, distratores=distratores,
-                          aumento=aumento, desliga=desliga)
+                          aumento=aumento, desliga=desliga, rotulos=rotulos)
 
     DL.create_single_source_dataset = cria
     DL._balanceado = alfa
@@ -472,6 +517,8 @@ _COADOR = ("strainer", "coador", "filtro", "dripper", "colador", "cafetera")
 
 def objeto(frase):
     f = (frase or "").lower()
+    if any(k in f for k in ("kettle", "chaleira", "hervidor")):   # v9 (04/11): ligar a chaleira
+        return "chaleira"
     return "caneca" if any(k in f for k in _CANECA) else "maca" if any(k in f for k in _MACA) else "?"
 
 

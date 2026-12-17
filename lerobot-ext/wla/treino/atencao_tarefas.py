@@ -35,6 +35,8 @@ FRASES = [
     ("Pegue a maçã.", "trained task, in Portuguese"),
 ]
 GRADE = (6, 8)
+if os.environ.get("WLA_TATO") == "1":   # 14/11: modelos v9/v12 (tato no estado: 78)
+    import tato_v9  # noqa: F401
 
 
 def main():
@@ -50,7 +52,11 @@ def main():
     ap.add_argument("--segundos", type=float, default=5.0)
     ap.add_argument("--lote", type=int, default=8)
     ap.add_argument("--saida", required=True)
+    ap.add_argument("--frases", nargs="+", default=None, help='14/11: "frase|tipo" (padrão: a lista FRASES)')
     a = ap.parse_args()
+    global FRASES
+    if a.frases:
+        FRASES = [tuple((f.split("|", 1) + [""])[:2]) for f in a.frases]
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt

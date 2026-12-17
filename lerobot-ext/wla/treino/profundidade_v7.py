@@ -146,7 +146,11 @@ def main():
     ap.add_argument("--trecho", type=int, default=300, help="quadros por tarefa")
     ap.add_argument("--faixa", type=float, nargs=2, default=[0.3, 1.2], help="m: perto, longe")
     ap.add_argument("--teste", type=int, default=0, help="só N quadros do 1º dataset + PNGs de amostra")
+    ap.add_argument("--datasets", nargs="+", default=None, help="04/11: pastas dentro de --base (padrão: as 3 do v7)")
     a = ap.parse_args()
+    global DATASETS
+    if a.datasets:
+        DATASETS = list(a.datasets)
     tmp, destino = Path(a.tmp), Path(a.destino)
     tmp.mkdir(parents=True, exist_ok=True)
     destino.mkdir(parents=True, exist_ok=True)

@@ -58,6 +58,15 @@ def aplica_lora(m, lora_cfg):
 def carrega_lora(base_ckpt, fino_ckpt, run_dir):
     """Base -> injeta o LoRA (config do treino) -> pesos afinados -> normalização do treino."""
     m = baseframework.from_pretrained(base_ckpt)
+    # 14/11: checkpoint com TATO (v9/v12: projetor de estado com 156 entradas) -> cresce o projetor antes de carregar
+    from safetensors import safe_open
+    with safe_open(str(fino_ckpt), "pt") as f:
+        k = "qwen_vl_interface.model.robot_state_projector.net.0.weight"
+        if k in f.keys() and f.get_slice(k).get_shape()[1] == 156:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import tato_v9
+            tato_v9.instala()
+            tato_v9.expande_projetor(m, 1.0)
     # config.full.yaml (o completo): no co-treino o config.yaml saiu resumido, sem os target_modules
     full = Path(run_dir) / "config.full.yaml"
     cfg = yaml.safe_load(open(full if full.exists() else Path(run_dir) / "config.yaml"))
