@@ -1,8 +1,9 @@
 #!/bin/bash
-# 21/12/2026 — sobe o servidor OPUS 5.5 (servidor_opus.py) na porta do WLA (8601), numa screen "opus".
-# Para o servidor do WLA antes (mesma porta). Credencial da API: ANTHROPIC_API_KEY no ambiente, ou o arquivo
-# ~/.config/anthropic_key (só a chave, chmod 600), ou `ant auth login`.
-#   bash sobe_opus.sh [--esforco low|medium|high] [--vel-cm 5]
+# 21/12/2026 — sobe o servidor OPUS (servidor_opus.py) na porta do WLA (8601), numa screen "opus".
+# Para o servidor do WLA antes (mesma porta). Cérebro (padrão claude-code = a ASSINATURA pelo Claude Code, sem chave):
+#   bash sobe_opus.sh                          # claude -p a cada tarefa da cabine (Claude Code instalado e logado)
+#   bash sobe_opus.sh --cerebro nenhum         # só as ferramentas: você conversa no `claude` (MCP robo)
+#   bash sobe_opus.sh --cerebro api            # SDK com chave (ANTHROPIC_API_KEY ou ~/.config/anthropic_key)
 # Depois a cabine:  TERMINOU=0 FALA=0 bash sobe_cabine_wla.sh --segura-fechada 0 --colocar-z-max 999
 # Ver o que o Opus pensa:  tail -f ~/opus_robo.log      Parar:  screen -S opus -X quit
 WLA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,7 +12,13 @@ PY="${WLA_PY:-$HOME/miniforge3/envs/wla/bin/python}"
 if [ -z "$ANTHROPIC_API_KEY" ] && [ -f ~/.config/anthropic_key ]; then
     export ANTHROPIC_API_KEY="$(cat ~/.config/anthropic_key)"
 fi
-[ -z "$ANTHROPIC_API_KEY" ] && [ ! -d ~/.config/anthropic ] && { echo "❌ sem credencial da API (ANTHROPIC_API_KEY, ~/.config/anthropic_key ou ant auth login)"; exit 1; }
+if [[ " $* " == *" api "* ]] && [ -z "$ANTHROPIC_API_KEY" ] && [ ! -d ~/.config/anthropic ]; then
+    echo "❌ --cerebro api sem credencial (ANTHROPIC_API_KEY, ~/.config/anthropic_key ou ant auth login)"; exit 1
+fi
+if [[ " $* " != *" api "* ]]; then
+    unset ANTHROPIC_API_KEY   # claude-code / nenhum: a assinatura, nunca a chave
+    command -v claude >/dev/null || [ -x ~/.local/bin/claude ] || echo "⚠️  Claude Code não instalado: curl -fsSL https://claude.ai/install.sh | bash"
+fi
 for p in $(pgrep -f "servidor_wla_[d]ex3.py"); do echo "parando o servidor do WLA ($p)"; kill $p; done
 screen -S opus -X quit >/dev/null 2>&1
 sleep 2

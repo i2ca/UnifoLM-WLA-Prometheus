@@ -134,7 +134,61 @@ class ServidorOpus:
         except Exception as e:  # noqa: BLE001
             print(f"⚠️  sem calibração da câmera ({e}): apontar() e o desenho da mão ficam desligados", flush=True)
         self.agente = None
+        self.ctrl = Controle(self)
         self.log = open(Path.home() / "opus_robo.log", "a")
+        self.log_trava = threading.Lock()
+        threading.Thread(target=self._http_ferramentas, daemon=True, name="http").start()
+
+    def diz(self, texto):
+        linha = f"[{time.strftime('%H:%M:%S')}] {texto}"
+        print(linha, flush=True)
+        with self.log_trava:
+            self.log.write(linha + "\n")
+            self.log.flush()
+
+    def _http_ferramentas(self):
+        """POST /ferramenta {"nome", "entrada"} -> {"resultado", "erro"}; GET /tarefa. Só para a própria máquina
+        (o mcp_robo.py do Claude Code fala com isto)."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        srv = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _json(self, obj, cod=200):
+                d = json.dumps(obj, ensure_ascii=False).encode()
+                self.send_response(cod)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(d)))
+                self.end_headers()
+                self.wfile.write(d)
+
+            def do_GET(self):
+                if self.path.startswith("/tarefa"):
+                    return self._json({"tarefa": srv.est.tarefa, "executor_vivo": time.time() - srv.est.t_obs < 3,
+                                       "estado": srv.texto_estado()})
+                self._json({"erro": "rota desconhecida"}, 404)
+
+            def do_POST(self):
+                if not self.path.startswith("/ferramenta"):
+                    return self._json({"erro": "rota desconhecida"}, 404)
+                n = int(self.headers.get("Content-Length", 0))
+                pedido = json.loads(self.rfile.read(n) or b"{}")
+                nome, inp = pedido.get("nome", ""), pedido.get("entrada") or {}
+                srv.diz(f"🔧 {nome}({json.dumps(inp, ensure_ascii=False)})")
+                if time.time() - srv.est.t_obs > 3:
+                    return self._json({"resultado": "o executor não está consultando: suba a cabine e dê uma tarefa",
+                                       "erro": True})
+                try:
+                    r = srv.ctrl.executa(nome, inp)
+                    if isinstance(r, str):
+                        srv.diz(f"   ↳ {r[:300]}")
+                    self._json({"resultado": r, "erro": False})
+                except Exception as ex:  # noqa: BLE001
+                    self._json({"resultado": f"erro: {ex!r}", "erro": True})
+
+        ThreadingHTTPServer(("127.0.0.1", self.a.porta_ferramentas), H).serve_forever()
 
     # ── protocolo do WLA ───────────────────────────────────────────────────
     @property
@@ -195,12 +249,18 @@ class ServidorOpus:
         e.tarefa = frase
         if self.agente is not None:
             self.agente.cancela()
+        self.ctrl.parar.set()
         with e.trava:
             e.alvo_p = e.alvo_R = e.alvo_dedos = None   # tarefa nova ou parada: fica onde está
-        self.agente = None
+        self.agente, self.ctrl = None, Controle(self)
         if frase:
-            self.agente = AgenteOpus(self, frase)
-            self.agente.start()
+            self.diz(f"📋 tarefa da cabine: {frase!r} (cérebro: {self.a.cerebro})")
+            if self.a.cerebro == "api":
+                self.agente = AgenteOpus(self, frase, self.ctrl)
+            elif self.a.cerebro == "claude-code":
+                self.agente = AgenteClaudeCode(self, frase, self.ctrl)
+            if self.agente is not None:
+                self.agente.start()
 
     # ── visão ──────────────────────────────────────────────────────────────
     def _q29(self, lower):
@@ -378,22 +438,15 @@ def _jpg_b64(bgr, q=85):
     return base64.standard_b64encode(buf.tobytes()).decode()
 
 
-class AgenteOpus(threading.Thread):
-    def __init__(self, srv, frase):
-        super().__init__(daemon=True, name="opus")
-        self.srv, self.frase, self.parar = srv, frase, threading.Event()
-        self.custo = {"in": 0, "out": 0, "cache": 0}
+class Controle:
+    """As ferramentas do robô (ver, apontar, mover_mao, ...). Uma por tarefa; parar = a tarefa acabou/foi trocada."""
 
-    def cancela(self):
-        self.parar.set()
+    def __init__(self, srv):
+        self.srv, self.parar = srv, threading.Event()
 
     def diz(self, texto):
-        linha = f"[{time.strftime('%H:%M:%S')}] {texto}"
-        print(linha, flush=True)
-        self.srv.log.write(linha + "\n")
-        self.srv.log.flush()
+        self.srv.diz(texto)
 
-    # ferramentas ----------------------------------------------------------
     def _espera_chegar(self, limite_s=15.0):
         e, t0, ult, parado = self.srv.est, time.time(), None, 0
         while time.time() - t0 < limite_s and not self.parar.is_set():
@@ -464,9 +517,29 @@ class AgenteOpus(threading.Thread):
             time.sleep(1.6)
             return self.srv.texto_estado()
         if nome == "concluir":
-            self.parar.set()
+            if self.srv.a.cerebro != "nenhum":   # no modo conversa a mesma tarefa continua valendo
+                self.parar.set()
+            self.diz(f"🏁 {'SUCESSO' if inp.get('sucesso') else 'NÃO conseguiu'}: {inp.get('resumo')}")
             return "ok"
         return f"ferramenta desconhecida: {nome}"
+
+class AgenteOpus(threading.Thread):
+    """Cérebro 'api': o laço de ferramentas pela API da Anthropic (precisa de chave)."""
+
+    def __init__(self, srv, frase, ctrl):
+        super().__init__(daemon=True, name="opus")
+        self.srv, self.frase, self.ctrl = srv, frase, ctrl
+        self.parar = ctrl.parar
+        self.custo = {"in": 0, "out": 0, "cache": 0}
+
+    def cancela(self):
+        self.parar.set()
+
+    def diz(self, texto):
+        self.srv.diz(texto)
+
+    def executa(self, nome, inp):
+        return self.ctrl.executa(nome, inp)
 
     # laço -----------------------------------------------------------------
     def run(self):
@@ -556,6 +629,59 @@ class AgenteOpus(threading.Thread):
                  f"(+{self.custo['cache']} do cache), saída {self.custo['out']}, ~US$ {custo:.2f}")
 
 
+class AgenteClaudeCode(threading.Thread):
+    """Cérebro 'claude-code': roda `claude -p` (Claude Code, logado na assinatura) com as ferramentas do robô pelo MCP
+    (mcp_robo.py). Sem chave de API: o uso conta nos limites do plano."""
+
+    def __init__(self, srv, frase, ctrl):
+        super().__init__(daemon=True, name="claude-code")
+        self.srv, self.frase, self.ctrl, self.proc = srv, frase, ctrl, None
+
+    def cancela(self):
+        self.ctrl.parar.set()
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+
+    def run(self):
+        import shutil
+        import subprocess
+        a = self.srv.a
+        exe = shutil.which("claude") or str(Path.home() / ".local/bin/claude")
+        if not Path(exe).exists():
+            self.srv.diz("❌ Claude Code não instalado (curl -fsSL https://claude.ai/install.sh | bash; depois claude /login)")
+            return
+        cfg = Path.home() / ".config/prometheus_mcp_robo.json"
+        cfg.write_text(json.dumps({"mcpServers": {"robo": {"command": sys.executable,
+                                                           "args": [str(AQUI / "mcp_robo.py"),
+                                                                    "--porta", str(a.porta_ferramentas)]}}}))
+        cmd = [exe, "-p", f"Tarefa: {self.frase}\nComece com ver().", "--model", a.modelo_cc,
+               "--mcp-config", str(cfg), "--strict-mcp-config", "--allowedTools", "mcp__robo",
+               "--append-system-prompt", SISTEMA, "--output-format", "stream-json", "--verbose",
+               "--max-turns", str(a.max_chamadas)]
+        env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}   # usa a assinatura, não a chave
+        self.srv.diz(f"🧠 Claude Code ({a.modelo_cc}): {self.frase!r}")
+        t0 = time.time()
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                                     cwd=str(Path.home()))
+        for linha in self.proc.stdout:
+            if self.ctrl.parar.is_set() or time.time() - t0 > a.max_s:
+                self.proc.terminate()
+                break
+            try:
+                ev = json.loads(linha)
+            except ValueError:
+                self.srv.diz(f"   {linha.strip()[:200]}")
+                continue
+            if ev.get("type") == "assistant":
+                for b in ev.get("message", {}).get("content", []):
+                    if b.get("type") == "text" and b.get("text", "").strip():
+                        self.srv.diz(f"💬 {b['text'].strip()}")
+            elif ev.get("type") == "result":
+                self.srv.diz(f"🧾 fim: {ev.get('num_turns')} turnos, {time.time() - t0:.0f} s, "
+                             f"{ev.get('subtype')} {str(ev.get('result', ''))[:200]}")
+        self.proc.wait()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="0.0.0.0")
@@ -565,7 +691,12 @@ def main():
     ap.add_argument("--vel-cm", type=float, default=5.0, help="velocidade padrão da mão (cm/s)")
     ap.add_argument("--vel-graus", type=float, default=20.0, help="velocidade de giro da mão (graus/s)")
     ap.add_argument("--max-s", type=float, default=300.0, help="tempo máximo por tarefa")
-    ap.add_argument("--max-chamadas", type=int, default=60, help="chamadas à API por tarefa")
+    ap.add_argument("--max-chamadas", type=int, default=60, help="chamadas à API (turnos) por tarefa")
+    ap.add_argument("--cerebro", choices=["claude-code", "api", "nenhum"], default="claude-code",
+                    help="claude-code = `claude -p` na assinatura (sem chave); api = SDK com ANTHROPIC_API_KEY; "
+                         "nenhum = só as ferramentas (você conversa com o Claude Code, que usa o mcp_robo.py)")
+    ap.add_argument("--modelo-cc", default="opus", help="modelo do Claude Code (opus, sonnet, ...)")
+    ap.add_argument("--porta-ferramentas", type=int, default=8612, help="HTTP local das ferramentas (MCP)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.WARNING)
     ServidorOpus(a).run()
