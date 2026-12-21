@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """
 MCP DO PROMETHEUS (21/12/2026): as ferramentas do robô para o CLAUDE CODE (sem chave de API, na assinatura).
+Precisa do pacote mcp 1.x (pip install "mcp<2"; no 2.x o FastMCP virou MCPServer).
 Repassa cada ferramenta ao servidor_opus.py (HTTP local, porta 8612), que leva a mão direita do G1 pelo executor.
 
     # o servidor_opus.py e a cabine no ar; então, na PGX, uma vez:
