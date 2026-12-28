@@ -104,6 +104,7 @@ class Estado:
         self.trava = threading.Lock()
         self.obs, self.t_obs, self.tarefa = None, 0.0, ""
         self.alvo_p, self.alvo_R, self.alvo_dedos = None, None, None
+        self.alvo_yaw = None   # 28/12: giro da cintura (rad), girar_tronco
         self.vel = 0.05
 
     def medido(self):
@@ -213,6 +214,7 @@ class ServidorOpus:
         lower = np.asarray(ultimo(obs["observation.state.lower_body"]), np.float32).ravel()
         with e.trava:
             alvo_p, alvo_R, alvo_d, vel = e.alvo_p, e.alvo_R, e.alvo_dedos, e.vel
+            alvo_yaw = e.alvo_yaw
         k = (np.arange(T_TRECHO) + 1) / HZ                         # instantes do trecho (s)
         if alvo_p is None:
             P = np.repeat(p[None], T_TRECHO, 0)
@@ -234,6 +236,9 @@ class ServidorOpus:
         dir_ = np.concatenate([P, rpy], 1).astype(np.float32)
         esq = np.repeat(np.concatenate([pl, Rotation.from_matrix(Rl).as_euler("xyz")])[None], T_TRECHO, 0)
         low = np.repeat(lower[None], T_TRECHO, 0)
+        if alvo_yaw is not None:   # 28/12: a cintura gira até o yaw pedido (o executor limita e vai devagar)
+            dy = alvo_yaw - lower[12]
+            low[:, 12] = lower[12] + np.sign(dy) * np.minimum(abs(dy), np.radians(self.a.vel_graus) * k)
         base = np.zeros((T_TRECHO, 4), np.float32)
         piv = np.zeros((T_TRECHO, 7), np.float32)
         piv[:, 3], piv[:, 4], piv[:, 5] = lower[12], lower[14], lower[13]
@@ -251,7 +256,7 @@ class ServidorOpus:
             self.agente.cancela()
         self.ctrl.parar.set()
         with e.trava:
-            e.alvo_p = e.alvo_R = e.alvo_dedos = None   # tarefa nova ou parada: fica onde está
+            e.alvo_p = e.alvo_R = e.alvo_dedos = e.alvo_yaw = None   # tarefa nova ou parada: fica onde está
         self.agente, self.ctrl = None, Controle(self)
         if frase:
             self.diz(f"📋 tarefa da cabine: {frase!r} (cérebro: {self.a.cerebro})")
@@ -421,6 +426,11 @@ FERRAMENTAS = [
      "yaw em z), no máximo 30 graus por eixo por chamada.",
      "input_schema": {"type": "object", "properties": {"roll": {"type": "number"}, "pitch": {"type": "number"},
                       "yaw": {"type": "number"}}, "required": ["roll", "pitch", "yaw"], "additionalProperties": False}},
+    {"name": "girar_tronco", "description": "Gira a CINTURA (yaw) até 'graus' (absoluto; + = para a esquerda, "
+     "-30..30). Use quando a mão direita não alcança um objeto mais para o centro/esquerda: girar para a esquerda "
+     "leva o ombro direito para a frente e para dentro. A mão tenta manter o alvo na pelvis.",
+     "input_schema": {"type": "object", "properties": {"graus": {"type": "number"}},
+                      "required": ["graus"], "additionalProperties": False}},
     {"name": "dedos", "description": "Fecha a mão direita até 'fechamento' (0 = aberta, 1 = fechada) em ~1 s e devolve "
      "os dedos medidos e a pressão das almofadas.",
      "input_schema": {"type": "object", "properties": {"fechamento": {"type": "number"}},
@@ -508,6 +518,15 @@ class Controle:
                     e.alvo_p = m["p"].copy()
             time.sleep(max(np.abs(g)) / self.srv.a.vel_graus + 0.8)
             return self.srv.texto_estado()
+        if nome == "girar_tronco":
+            m = e.medido()
+            g = float(np.clip(inp["graus"], -30, 30))
+            with e.trava:
+                e.alvo_yaw = np.radians(g)
+                if e.alvo_p is None:
+                    e.alvo_p = m["p"].copy()
+            time.sleep(abs(np.radians(g) - m["lower"][12]) / np.radians(self.srv.a.vel_graus) + 1.5)
+            return f"cintura yaw medido {np.degrees(e.medido()['lower'][12]):.1f}° (pedido {g:.0f}°). " + self.srv.texto_estado()
         if nome == "dedos":
             f = float(np.clip(inp["fechamento"], 0.0, 1.0))
             with e.trava:

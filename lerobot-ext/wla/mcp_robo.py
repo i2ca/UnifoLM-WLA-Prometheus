@@ -75,6 +75,12 @@ def girar_mao(roll: float, pitch: float, yaw: float) -> str:
 
 
 @mcp.tool()
+def girar_tronco(graus: float) -> str:
+    """Gira a cintura (yaw) até 'graus' (absoluto, + = esquerda, -30..30): alcança objetos mais ao centro com a mão direita."""
+    return _chama("girar_tronco", {"graus": graus})
+
+
+@mcp.tool()
 def dedos(fechamento: float) -> str:
     """Fecha a mão direita até 'fechamento' (0 = aberta, 1 = fechada) em ~1 s; devolve dedos e pressão."""
     return _chama("dedos", {"fechamento": fechamento})
