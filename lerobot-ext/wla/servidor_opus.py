@@ -106,6 +106,7 @@ class Estado:
         self.alvo_p, self.alvo_R, self.alvo_dedos = None, None, None
         self.alvo_yaw = None   # 28/12: giro da cintura (rad), girar_tronco
         self.p0, self.t0 = None, 0.0   # 28/12: início do movimento (o caminho anda no TEMPO, não a partir do medido)
+        self.R0 = self.tR0 = self.yaw0 = self.ty0 = self.f0 = self.tf0 = None   # idem: giro da mão, cintura, dedos
         self.vel = 0.05
 
     def medido(self):
@@ -216,6 +217,8 @@ class ServidorOpus:
         with e.trava:
             alvo_p, alvo_R, alvo_d, vel = e.alvo_p, e.alvo_R, e.alvo_dedos, e.vel
             alvo_yaw, p0, t0 = e.alvo_yaw, e.p0, e.t0
+            R0, tR0, yaw0, ty0, f0, tf0 = e.R0, e.tR0, e.yaw0, e.ty0, e.f0, e.tf0
+        agora = time.time()
         k = (np.arange(T_TRECHO) + 1) / HZ                         # instantes do trecho (s)
         if alvo_p is None:
             P = np.repeat(p[None], T_TRECHO, 0)
@@ -232,21 +235,27 @@ class ServidorOpus:
             P = p[None] + (d / max(n, 1e-9))[None] * np.minimum(n, vel * k)[:, None]
         if alvo_R is None:
             rpy = np.repeat(Rotation.from_matrix(R).as_euler("xyz")[None], T_TRECHO, 0)
-        else:
-            rel = Rotation.from_matrix(alvo_R @ R.T).as_rotvec()
+        else:   # 28/12: no TEMPO desde R0 (antes do R medido: o giro ficava sempre ~1° à frente e não vencia o peso)
+            Ri = R0 if R0 is not None else R
+            ki = (agora - tR0 + k) if R0 is not None else k
+            rel = Rotation.from_matrix(alvo_R @ Ri.T).as_rotvec()
             ang = np.linalg.norm(rel)
-            frac = np.minimum(1.0, np.radians(self.a.vel_graus) * k / max(ang, 1e-9))
-            rpy = np.stack([(Rotation.from_rotvec(rel * f) * Rotation.from_matrix(R)).as_euler("xyz") for f in frac])
+            frac = np.minimum(1.0, np.radians(self.a.vel_graus) * ki / max(ang, 1e-9))
+            rpy = np.stack([(Rotation.from_rotvec(rel * f) * Rotation.from_matrix(Ri)).as_euler("xyz") for f in frac])
         if alvo_d is None:
             F = np.repeat(dedos_m[None], T_TRECHO, 0)
         else:
-            F = dedos_m[None] + (alvo_d - dedos_m)[None] * np.minimum(1.0, k / 1.0)[:, None]   # 1 s para fechar
+            fi = f0 if f0 is not None else dedos_m   # 28/12: no TEMPO desde f0 (do medido, os dedos mal andavam)
+            ki = (agora - tf0 + k) if f0 is not None else k
+            F = fi[None] + (alvo_d - fi)[None] * np.minimum(1.0, ki / 1.0)[:, None]   # 1 s para fechar
         dir_ = np.concatenate([P, rpy], 1).astype(np.float32)
         esq = np.repeat(np.concatenate([pl, Rotation.from_matrix(Rl).as_euler("xyz")])[None], T_TRECHO, 0)
         low = np.repeat(lower[None], T_TRECHO, 0)
         if alvo_yaw is not None:   # 28/12: a cintura gira até o yaw pedido (o executor limita e vai devagar)
-            dy = alvo_yaw - lower[12]
-            low[:, 12] = lower[12] + np.sign(dy) * np.minimum(abs(dy), np.radians(self.a.vel_graus) * k)
+            yi = yaw0 if yaw0 is not None else lower[12]
+            ki = (agora - ty0 + k) if yaw0 is not None else k
+            dy = alvo_yaw - yi
+            low[:, 12] = yi + np.sign(dy) * np.minimum(abs(dy), np.radians(self.a.vel_graus) * ki)
         base = np.zeros((T_TRECHO, 4), np.float32)
         piv = np.zeros((T_TRECHO, 7), np.float32)
         piv[:, 3], piv[:, 4], piv[:, 5] = lower[12], lower[14], lower[13]
@@ -264,7 +273,7 @@ class ServidorOpus:
             self.agente.cancela()
         self.ctrl.parar.set()
         with e.trava:
-            e.alvo_p = e.alvo_R = e.alvo_dedos = e.alvo_yaw = e.p0 = None   # tarefa nova ou parada: fica onde está
+            e.alvo_p = e.alvo_R = e.alvo_dedos = e.alvo_yaw = e.p0 = e.R0 = e.yaw0 = e.f0 = None   # tarefa nova ou parada: fica onde está
         self.agente, self.ctrl = None, Controle(self)
         if frase:
             self.diz(f"📋 tarefa da cabine: {frase!r} (cérebro: {self.a.cerebro})")
@@ -523,6 +532,7 @@ class Controle:
             g = np.clip([inp["roll"], inp["pitch"], inp["yaw"]], -30, 30)
             with e.trava:
                 base = e.alvo_R if e.alvo_R is not None else m["R"]
+                e.R0, e.tR0 = m["R"].copy(), time.time()
                 e.alvo_R = Rotation.from_euler("xyz", g, degrees=True).as_matrix() @ base
                 if e.alvo_p is None:
                     e.alvo_p = m["p"].copy()
@@ -532,6 +542,7 @@ class Controle:
             m = e.medido()
             g = float(np.clip(inp["graus"], -30, 30))
             with e.trava:
+                e.yaw0, e.ty0 = float(m["lower"][12]), time.time()
                 e.alvo_yaw = np.radians(g)
                 if e.alvo_p is None:
                     e.alvo_p = m["p"].copy()
@@ -539,10 +550,12 @@ class Controle:
             return f"cintura yaw medido {np.degrees(e.medido()['lower'][12]):.1f}° (pedido {g:.0f}°). " + self.srv.texto_estado()
         if nome == "dedos":
             f = float(np.clip(inp["fechamento"], 0.0, 1.0))
+            m = e.medido()   # fora da trava (medido() também pega a trava)
             with e.trava:
+                e.f0, e.tf0 = np.asarray(m["dedos"], float).copy(), time.time()
                 e.alvo_dedos = np.full(6, f)
                 if e.alvo_p is None:   # segura o braço onde está enquanto fecha
-                    e.alvo_p = e.medido()["p"].copy()
+                    e.alvo_p = m["p"].copy()
             time.sleep(1.6)
             return self.srv.texto_estado()
         if nome == "concluir":
