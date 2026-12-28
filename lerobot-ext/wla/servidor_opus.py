@@ -305,7 +305,7 @@ class ServidorOpus:
         lower = np.asarray(ultimo(o["observation.state.lower_body"]), float).ravel()
         R_tp, p_tp = self.torso(self.fk, self._q29(lower))
         prof = o.get("observation.images.head_depth")
-        Z = self.prof.z(ultimo(prof), u, v) if prof is not None else None
+        Z = self.prof.z(ultimo(prof)[..., ::-1], u, v) if prof is not None else None   # RGB do protocolo -> BGR (a LUT é do cv2)
         if Z is None:
             return None, "sem profundidade medida nesse pixel (preto na profundidade, ou fora de 0,3-1,2 m)"
         c = self.cam
