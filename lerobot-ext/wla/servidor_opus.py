@@ -105,6 +105,7 @@ class Estado:
         self.obs, self.t_obs, self.tarefa = None, 0.0, ""
         self.alvo_p, self.alvo_R, self.alvo_dedos = None, None, None
         self.alvo_yaw = None   # 28/12: giro da cintura (rad), girar_tronco
+        self.p0, self.t0 = None, 0.0   # 28/12: início do movimento (o caminho anda no TEMPO, não a partir do medido)
         self.vel = 0.05
 
     def medido(self):
@@ -214,10 +215,17 @@ class ServidorOpus:
         lower = np.asarray(ultimo(obs["observation.state.lower_body"]), np.float32).ravel()
         with e.trava:
             alvo_p, alvo_R, alvo_d, vel = e.alvo_p, e.alvo_R, e.alvo_dedos, e.vel
-            alvo_yaw = e.alvo_yaw
+            alvo_yaw, p0, t0 = e.alvo_yaw, e.p0, e.t0
         k = (np.arange(T_TRECHO) + 1) / HZ                         # instantes do trecho (s)
         if alvo_p is None:
             P = np.repeat(p[None], T_TRECHO, 0)
+        elif p0 is not None:
+            # 28/12: o ponto comandado corre no TEMPO desde o início do movimento (p0 -> alvo a vel). Antes cada trecho
+            # partia da mão MEDIDA: o alvo ficava sempre ~0,3 cm à frente dela e, com o kp baixo da ponte, o erro
+            # não vencia o peso do braço (a mão empacava em y -33 cm no sim).
+            d = alvo_p - p0
+            n = np.linalg.norm(d)
+            P = p0[None] + (d / max(n, 1e-9))[None] * np.minimum(n, vel * (time.time() - t0 + k))[:, None]
         else:
             d = alvo_p - p
             n = np.linalg.norm(d)
@@ -256,7 +264,7 @@ class ServidorOpus:
             self.agente.cancela()
         self.ctrl.parar.set()
         with e.trava:
-            e.alvo_p = e.alvo_R = e.alvo_dedos = e.alvo_yaw = None   # tarefa nova ou parada: fica onde está
+            e.alvo_p = e.alvo_R = e.alvo_dedos = e.alvo_yaw = e.p0 = None   # tarefa nova ou parada: fica onde está
         self.agente, self.ctrl = None, Controle(self)
         if frase:
             self.diz(f"📋 tarefa da cabine: {frase!r} (cérebro: {self.a.cerebro})")
@@ -483,8 +491,10 @@ class Controle:
 
     def _alvo(self, p_m, vel):
         e = self.srv.est
+        p0 = e.medido()["p"].copy()   # fora da trava (medido() também pega a trava)
         with e.trava:
             e.alvo_p = np.asarray(p_m, float)
+            e.p0, e.t0 = p0, time.time()
             e.vel = float(np.clip(vel if vel else self.srv.a.vel_cm, 0.5, 8.0)) / 100.0
         r = self._espera_chegar()
         return f"{r}. {self.srv.texto_estado()}"
