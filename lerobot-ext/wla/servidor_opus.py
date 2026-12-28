@@ -306,7 +306,7 @@ class ServidorOpus:
         m = self.est.medido()
         if m is None:
             return []
-        cab = ultimo(o["observation.images.cam_left_high"]).copy()
+        cab = np.ascontiguousarray(ultimo(o["observation.images.cam_left_high"])[..., ::-1])   # RGB do protocolo -> BGR (cv2)
         h, w = cab.shape[:2]
         for x in range(0, w, 80):
             cv2.line(cab, (x, 0), (x, 8), (255, 255, 255), 1)
@@ -321,7 +321,7 @@ class ServidorOpus:
                 cv2.putText(cab, nome, (int(u[0]) + 9, int(u[1]) - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.45, cor, 1)
         saida = [("cabeça (640x480; régua em pixels; círculo vermelho = mão direita medida, verde = alvo)", cab)]
         if "observation.images.cam_right_wrist" in o:
-            saida.append(("punho direito (câmera presa à mão direita)", ultimo(o["observation.images.cam_right_wrist"])))
+            saida.append(("punho direito (câmera presa à mão direita)", np.ascontiguousarray(ultimo(o["observation.images.cam_right_wrist"])[..., ::-1])))
         return saida
 
     def texto_estado(self):
