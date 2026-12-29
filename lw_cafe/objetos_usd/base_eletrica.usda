@@ -1,0 +1,150 @@
+#usda 1.0
+(
+    defaultPrim = "base_eletrica"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "base_eletrica" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+)
+{
+    point3f physics:centerOfMass = (-0.0003369013, 0, 0.008396203)
+    float physics:mass = 0.32167396
+
+    def Material "FisicaMat" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:dynamicFriction = 0.8
+        float physics:restitution = 0
+        float physics:staticFriction = 0.9
+    }
+
+    def "Visual"
+    {
+        def Xform "base_eletrica_torre"
+        {
+            quatf xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:translate = (0, 0, 0.0225)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+            def Cylinder "geo" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                uniform token axis = "Z"
+                double height = 0.015
+                rel material:binding = </base_eletrica/Looks/cor0>
+                double radius = 0.02
+            }
+        }
+
+        def Xform "base_eletrica_corpo"
+        {
+            quatf xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:translate = (0, 0, 0.0075)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+            def Cylinder "geo" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                uniform token axis = "Z"
+                double height = 0.015
+                rel material:binding = </base_eletrica/Looks/cor0>
+                double radius = 0.08
+            }
+        }
+
+        def Xform "botao_chaleira"
+        {
+            quatf xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:translate = (-0.088, 0, 0.012)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+            def Cylinder "geo" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                uniform token axis = "Z"
+                double height = 0.008
+                rel material:binding = </base_eletrica/Looks/cor1>
+                double radius = 0.007
+            }
+        }
+    }
+
+    def "Looks"
+    {
+        def Material "cor0"
+        {
+            token outputs:surface.connect = </base_eletrica/Looks/cor0/Shader.outputs:surface>
+
+            def Shader "Shader"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.06, 0.06, 0.06)
+                float inputs:roughness = 0.5
+                token outputs:surface
+            }
+        }
+
+        def Material "cor1"
+        {
+            token outputs:surface.connect = </base_eletrica/Looks/cor1/Shader.outputs:surface>
+
+            def Shader "Shader"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.55, 0.08, 0.08)
+                float inputs:roughness = 0.5
+                token outputs:surface
+            }
+        }
+    }
+
+    def "Colisao"
+    {
+        def Xform "base_eletrica_corpo"
+        {
+            quatf xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:translate = (0, 0, 0.0075)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+            def Cylinder "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                uniform token axis = "Z"
+                double height = 0.015
+                rel material:binding:physics = </base_eletrica/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double radius = 0.08
+            }
+        }
+
+        def Xform "botao_chaleira"
+        {
+            quatf xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:translate = (-0.088, 0, 0.012)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+            def Cylinder "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                uniform token axis = "Z"
+                double height = 0.008
+                rel material:binding:physics = </base_eletrica/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double radius = 0.007
+            }
+        }
+    }
+}
+

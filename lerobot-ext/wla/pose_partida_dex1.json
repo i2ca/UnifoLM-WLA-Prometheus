@@ -247,5 +247,29 @@
   0.0,
   0.0
  ],
- "gravacao_baixa": "03/11: a pose de gravação com as DUAS mãos 6 cm mais baixas (IK, mesma orientação): ombro ~0,1 rad menos levantado e menos aberto, para esquentar menos o ombro parado"
+ "gravacao_baixa": "03/11: a pose de gravação com as DUAS mãos 6 cm mais baixas (IK, mesma orientação): ombro ~0,1 rad menos levantado e menos aberto, para esquentar menos o ombro parado",
+ "right_sim_cafe": [
+  -0.882,
+  -0.546,
+  -0.311,
+  -0.127,
+  0.339,
+  0.639,
+  -0.023
+ ],
+ "left_sim_cafe": [
+  -0.916,
+  0.71,
+  0.559,
+  -0.318,
+  -0.096,
+  1.028,
+  -0.911
+ ],
+ "cintura_sim_cafe": [
+  0.0,
+  0.0,
+  0.0
+ ],
+ "sim_cafe": "29/12: começo das demonstrações do Isaac (lw_cafe/tarefas.py INI), mãos acima da bancada de 13,5 cm a mais que a mesa. SÓ para a simulação (ponte_isaac.py)"
 }

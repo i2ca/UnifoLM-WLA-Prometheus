@@ -36,6 +36,7 @@ e ferramentas para ver os episódios.
 | [`lerobot-ext/wla/treino/`](lerobot-ext/wla/treino) | conversão do dataset, configs e script do LoRA, avaliação | Athena |
 | [`lerobot-ext/viz_episodios.py`](lerobot-ext/viz_episodios.py) | navegador de episódios no Rerun | notebook |
 | [`lerobot-ext/tracelr/`](lerobot-ext/tracelr) | visualizador rápido (Rust) com a trajetória das DUAS mãos do G1 | notebook |
+| [`lw_cafe/`](lw_cafe) | **simulação do café no Isaac Sim** (cozinhas do LW-BenchHub): grava dataset sozinha, testa o WLA e imita as portas do robô | PC com placa RTX |
 | [`unitree-g1-mujoco/`](unitree-g1-mujoco) | cena do café com a maçã/caneca, G1 com ZED e D435 nos suportes | notebook |
 | [`third_party/`](third_party) | submódulos: LeRobot (fork), UnifoLM-WLA (Unitree), unitree_sdk2_python | — |
 

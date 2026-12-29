@@ -1,0 +1,576 @@
+#usda 1.0
+(
+    defaultPrim = "pote_branco"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "pote_branco" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+)
+{
+    point3f physics:centerOfMass = (0, 0, 0.02)
+    float physics:mass = 0.12
+
+    def Material "FisicaMat" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:dynamicFriction = 0.8
+        float physics:restitution = 0
+        float physics:staticFriction = 0.9
+    }
+
+    def "Looks"
+    {
+        def Material "branco"
+        {
+            token outputs:surface.connect = </pote_branco/Looks/branco/Shader.outputs:surface>
+
+            def Shader "Shader"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.94, 0.94, 0.93)
+                float inputs:roughness = 0.5
+                token outputs:surface
+            }
+        }
+    }
+
+    def "Visual"
+    {
+        def Mesh "corpo" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+            int[] faceVertexIndices = [0, 1, 2, 1, 3, 2, 0, 4, 1, 4, 5, 1, 6, 7, 8, 7, 9, 8, 6, 8, 4, 4, 8, 5, 10, 11, 12, 11, 13, 12, 10, 12, 14, 14, 12, 15, 16, 17, 18, 17, 19, 18, 16, 18, 20, 20, 18, 21, 22, 23, 11, 11, 23, 13, 22, 20, 23, 20, 21, 23, 24, 25, 26, 25, 27, 26, 28, 29, 30, 30, 29, 31, 2, 32, 33, 2, 3, 32, 34, 35, 7, 7, 35, 9, 34, 36, 35, 36, 37, 35, 38, 39, 40, 38, 41, 39, 14, 42, 43, 14, 15, 42, 44, 45, 17, 17, 45, 19, 44, 24, 45, 24, 26, 45, 46, 47, 48, 48, 47, 49, 50, 51, 25, 25, 51, 27, 50, 28, 51, 28, 30, 51, 52, 48, 53, 53, 48, 49, 54, 55, 56, 54, 57, 55, 58, 56, 55, 58, 55, 59, 60, 61, 62, 60, 62, 63, 61, 58, 62, 62, 58, 59, 64, 65, 66, 64, 66, 67, 65, 68, 66, 66, 68, 69, 70, 60, 71, 71, 60, 63, 68, 70, 71, 68, 71, 69, 72, 73, 74, 73, 75, 74, 33, 73, 72, 33, 32, 73, 76, 77, 54, 77, 57, 54, 74, 77, 76, 74, 75, 77, 78, 79, 36, 79, 37, 36, 40, 79, 78, 40, 39, 79, 80, 81, 38, 81, 41, 38, 43, 81, 80, 43, 42, 81, 82, 83, 84, 83, 85, 84, 82, 84, 46, 46, 84, 47, 86, 64, 87, 64, 67, 87, 86, 87, 83, 83, 87, 85, 88, 89, 90, 91, 92, 10, 10, 14, 93, 10, 93, 91, 46, 48, 90, 94, 95, 90, 96, 97, 36, 36, 34, 98, 96, 36, 98, 99, 100, 90, 101, 0, 2, 2, 102, 103, 2, 103, 101, 90, 104, 105, 106, 20, 22, 22, 107, 108, 22, 108, 106, 48, 52, 90, 105, 109, 90, 110, 107, 22, 22, 11, 111, 22, 111, 110, 112, 94, 90, 113, 78, 36, 36, 97, 114, 36, 114, 113, 115, 17, 16, 16, 116, 117, 16, 117, 115, 118, 119, 90, 120, 121, 90, 56, 58, 122, 123, 124, 56, 122, 123, 56, 125, 126, 44, 44, 17, 115, 44, 115, 125, 127, 118, 90, 128, 129, 90, 128, 90, 128, 130, 7, 6, 6, 131, 132, 6, 132, 130, 133, 134, 90, 89, 135, 90, 93, 14, 43, 43, 136, 137, 43, 137, 93, 138, 139, 25, 25, 24, 140, 141, 138, 25, 25, 140, 141, 142, 143, 90, 142, 90, 144, 145, 146, 90, 72, 74, 147, 148, 149, 72, 147, 148, 72, 100, 150, 90, 102, 2, 33, 33, 151, 152, 33, 152, 102, 153, 144, 90, 154, 155, 50, 50, 25, 139, 154, 50, 139, 156, 157, 65, 65, 64, 158, 159, 156, 65, 65, 158, 159, 160, 161, 90, 160, 90, 162, 29, 28, 90, 163, 120, 90, 164, 165, 54, 54, 56, 124, 54, 124, 164, 166, 167, 90, 168, 169, 80, 80, 38, 170, 168, 80, 170, 167, 171, 90, 172, 170, 38, 38, 40, 173, 172, 38, 173, 129, 174, 90, 175, 131, 6, 6, 4, 176, 6, 176, 175, 177, 140, 24, 24, 44, 126, 24, 126, 177, 143, 127, 90, 150, 145, 90, 151, 33, 72, 72, 149, 178, 72, 178, 151, 83, 82, 90, 179, 153, 90, 28, 50, 155, 28, 155, 180, 179, 90, 28, 28, 180, 181, 179, 28, 181, 182, 183, 90, 61, 60, 184, 185, 186, 61, 184, 185, 61, 60, 70, 187, 188, 184, 60, 187, 188, 60, 183, 189, 90, 190, 29, 90, 171, 112, 90, 173, 40, 78, 78, 113, 191, 78, 191, 173, 95, 128, 90, 98, 34, 7, 192, 98, 7, 7, 130, 130, 7, 130, 192, 90, 174, 99, 176, 4, 0, 0, 101, 193, 0, 193, 176, 109, 88, 90, 111, 11, 10, 10, 92, 194, 10, 194, 111, 90, 135, 166, 136, 43, 80, 80, 169, 195, 80, 195, 136, 196, 116, 16, 16, 20, 106, 16, 106, 196, 119, 104, 90, 82, 46, 90, 146, 197, 90, 147, 74, 76, 76, 198, 199, 76, 199, 147, 68, 65, 157, 200, 201, 68, 157, 200, 68, 202, 162, 90, 90, 203, 204, 90, 204, 205, 206, 86, 83, 207, 206, 83, 83, 90, 205, 83, 205, 207, 197, 163, 90, 76, 54, 165, 208, 198, 76, 165, 208, 76, 64, 86, 206, 209, 158, 64, 206, 209, 64, 161, 203, 90, 134, 190, 90, 121, 182, 90, 58, 61, 186, 210, 122, 58, 186, 210, 58, 70, 68, 201, 211, 187, 70, 201, 211, 70, 189, 202, 90, 29, 212, 31, 29, 190, 212, 133, 90, 213, 133, 213, 214, 213, 52, 53, 90, 52, 213, 215, 39, 41, 13, 23, 215, 27, 51, 215, 37, 79, 215, 215, 12, 13, 67, 66, 215, 9, 35, 215, 19, 45, 215, 215, 30, 31, 3, 1, 215, 215, 8, 9, 215, 18, 19, 215, 55, 57, 215, 87, 67, 75, 73, 215, 215, 32, 3, 215, 1, 5, 5, 8, 215, 15, 12, 215, 21, 18, 215, 215, 23, 21, 215, 26, 27, 215, 84, 85, 49, 47, 215, 215, 53, 49, 63, 62, 215, 215, 71, 63, 215, 35, 37, 57, 77, 215, 215, 42, 15, 215, 45, 26, 41, 81, 215, 215, 51, 30, 31, 212, 215, 59, 55, 215, 215, 62, 59, 215, 66, 69, 69, 71, 215, 215, 73, 32, 215, 77, 75, 215, 79, 39, 215, 81, 42, 47, 84, 215, 85, 87, 215, 214, 213, 215, 215, 213, 53, 134, 133, 215, 215, 133, 214, 190, 134, 215, 190, 215, 212, 191, 216, 173, 216, 172, 173, 172, 216, 217, 114, 216, 113, 216, 191, 113, 216, 114, 218, 219, 193, 101, 219, 101, 103, 219, 103, 220, 219, 175, 176, 219, 176, 193, 175, 219, 221, 222, 130, 130, 222, 130, 132, 130, 222, 223, 222, 132, 131, 222, 131, 175, 175, 221, 222, 224, 117, 116, 224, 116, 196, 117, 224, 225, 224, 196, 106, 224, 106, 108, 108, 226, 224, 194, 227, 111, 227, 110, 111, 194, 228, 227, 227, 108, 107, 227, 107, 110, 108, 227, 226, 154, 229, 155, 229, 180, 155, 229, 230, 180, 177, 231, 140, 231, 141, 140, 141, 231, 232, 233, 103, 102, 233, 102, 152, 103, 233, 220, 178, 233, 152, 178, 152, 151, 233, 178, 234, 199, 235, 148, 199, 148, 147, 235, 199, 236, 235, 178, 149, 235, 149, 148, 178, 235, 234, 114, 237, 218, 96, 237, 97, 237, 114, 97, 238, 137, 136, 238, 136, 195, 137, 238, 239, 240, 194, 92, 240, 92, 91, 194, 240, 228, 137, 240, 93, 240, 91, 93, 137, 239, 240, 138, 141, 241, 141, 232, 241, 139, 138, 241, 139, 241, 154, 154, 241, 229, 115, 117, 242, 115, 242, 125, 117, 225, 242, 125, 242, 177, 125, 177, 126, 177, 242, 231, 161, 160, 243, 243, 204, 203, 243, 203, 161, 243, 244, 204, 185, 245, 210, 185, 210, 186, 185, 246, 245, 210, 245, 122, 245, 123, 122, 245, 247, 123, 188, 248, 184, 248, 185, 184, 248, 246, 185, 187, 211, 248, 187, 248, 188, 211, 249, 248, 157, 156, 250, 157, 250, 200, 156, 251, 250, 200, 250, 201, 250, 211, 201, 250, 249, 211, 123, 252, 164, 123, 164, 124, 123, 247, 252, 192, 130, 253, 130, 223, 253, 253, 96, 98, 253, 98, 192, 96, 253, 237, 172, 254, 168, 172, 168, 170, 254, 172, 217, 168, 254, 195, 168, 195, 169, 195, 254, 238, 206, 207, 255, 206, 255, 209, 209, 255, 256, 180, 230, 257, 180, 257, 181, 258, 199, 198, 258, 198, 208, 199, 258, 236, 164, 258, 165, 258, 208, 165, 258, 164, 252, 156, 259, 251, 159, 259, 156, 158, 209, 259, 158, 259, 159, 209, 256, 259, 205, 204, 260, 204, 244, 260, 205, 260, 207, 207, 260, 255, 143, 142, 261, 127, 143, 261, 118, 127, 261, 119, 118, 261, 104, 119, 261, 105, 104, 261, 109, 105, 261, 88, 109, 261, 89, 88, 261, 135, 89, 261, 166, 135, 261, 167, 166, 261, 171, 167, 261, 112, 171, 261, 94, 112, 261, 95, 94, 261, 261, 128, 128, 261, 128, 95, 142, 262, 261, 261, 243, 160, 129, 128, 261, 261, 160, 162, 261, 162, 202, 174, 129, 261, 99, 174, 261, 261, 202, 189, 261, 189, 183, 100, 99, 261, 150, 100, 261, 261, 183, 182, 261, 182, 121, 145, 150, 261, 146, 145, 261, 261, 121, 120, 261, 120, 163, 197, 146, 261, 261, 163, 197, 230, 263, 257, 263, 230, 229, 246, 263, 245, 263, 228, 240, 263, 223, 222, 263, 242, 225, 263, 217, 216, 263, 227, 228, 232, 263, 241, 236, 263, 235, 220, 263, 219, 263, 253, 223, 263, 225, 224, 243, 263, 244, 259, 263, 251, 263, 220, 233, 263, 216, 218, 263, 221, 219, 221, 263, 222, 263, 224, 226, 263, 226, 227, 263, 254, 217, 263, 232, 231, 251, 263, 250, 248, 263, 246, 234, 263, 233, 263, 234, 235, 263, 218, 237, 263, 239, 238, 263, 240, 239, 258, 263, 236, 263, 229, 241, 263, 231, 242, 244, 263, 260, 245, 263, 247, 249, 263, 248, 250, 263, 249, 247, 263, 252, 263, 237, 253, 263, 238, 254, 255, 263, 256, 262, 263, 261, 252, 263, 258, 256, 263, 259, 260, 263, 255, 261, 263, 243, 153, 179, 263, 263, 142, 144, 263, 144, 153, 263, 262, 142, 181, 263, 179, 181, 257, 263]
+            rel material:binding = </pote_branco/Looks/branco>
+            point3f[] points = [(0.05056369, -0.006656836, 0.05), (0.04461502, -0.0058736787, 0), (0.051, 0, 0.05), (0.045, 0, 0), (0.04926222, -0.013199772, 0.05), (0.04346666, -0.0116468575, 0), (0.047117855, -0.019516855, 0.05), (0.044167295, -0.0255, 0.05), (0.04157458, -0.017220754, 0), (0.038971145, -0.0225, 0), (-0.006656836, -0.05056369, 0.05), (-0.013199772, -0.04926222, 0.05), (-0.0058736787, -0.04461502, 0), (-0.0116468575, -0.04346666, 0), (-9.368548e-18, -0.051, 0.05), (-8.266366e-18, -0.045, 0), (-0.031046832, -0.04046102, 0.05), (-0.036062445, -0.036062445, 0.05), (-0.027394265, -0.0357009, 0), (-0.031819806, -0.031819806, 0), (-0.0255, -0.044167295, 0.05), (-0.0225, -0.038971145, 0), (-0.019516855, -0.047117855, 0.05), (-0.017220754, -0.04157458, 0), (-0.044167295, -0.0255, 0.05), (-0.047117855, -0.019516855, 0.05), (-0.038971145, -0.0225, 0), (-0.04157458, -0.017220754, 0), (-0.05056369, -0.006656836, 0.05), (-0.051, 6.2456988e-18, 0.05), (-0.04461502, -0.0058736787, 0), (-0.045, 5.5109105e-18, 0), (0.04461502, 0.0058736787, 0), (0.05056369, 0.006656836, 0.05), (0.04046102, -0.031046832, 0.05), (0.0357009, -0.027394265, 0), (0.036062445, -0.036062445, 0.05), (0.031819806, -0.031819806, 0), (0.019516855, -0.047117855, 0.05), (0.0225, -0.038971145, 0), (0.0255, -0.044167295, 0.05), (0.017220754, -0.04157458, 0), (0.0058736787, -0.04461502, 0), (0.006656836, -0.05056369, 0.05), (-0.04046102, -0.031046832, 0.05), (-0.0357009, -0.027394265, 0), (-0.031046832, 0.04046102, 0.05), (-0.027394265, 0.0357009, 0), (-0.036062445, 0.036062445, 0.05), (-0.031819806, 0.031819806, 0), (-0.04926222, -0.013199772, 0.05), (-0.04346666, -0.0116468575, 0), (-0.04046102, 0.031046832, 0.05), (-0.0357009, 0.027394265, 0), (0.04046102, 0.031046832, 0.05), (0.031819806, 0.031819806, 0), (0.036062445, 0.036062445, 0.05), (0.0357009, 0.027394265, 0), (0.031046832, 0.04046102, 0.05), (0.027394265, 0.0357009, 0), (0.019516855, 0.047117855, 0.05), (0.0255, 0.044167295, 0.05), (0.0225, 0.038971145, 0), (0.017220754, 0.04157458, 0), (-0.006656836, 0.05056369, 0.05), (3.1228494e-18, 0.051, 0.05), (2.7554553e-18, 0.045, 0), (-0.0058736787, 0.04461502, 0), (0.006656836, 0.05056369, 0.05), (0.0058736787, 0.04461502, 0), (0.013199772, 0.04926222, 0.05), (0.0116468575, 0.04346666, 0), (0.04926222, 0.013199772, 0.05), (0.04346666, 0.0116468575, 0), (0.047117855, 0.019516855, 0.05), (0.04157458, 0.017220754, 0), (0.044167295, 0.0255, 0.05), (0.038971145, 0.0225, 0), (0.031046832, -0.04046102, 0.05), (0.027394265, -0.0357009, 0), (0.013199772, -0.04926222, 0.05), (0.0116468575, -0.04346666, 0), (-0.0255, 0.044167295, 0.05), (-0.019516855, 0.047117855, 0.05), (-0.0225, 0.038971145, 0), (-0.017220754, 0.04157458, 0), (-0.013199772, 0.04926222, 0.05), (-0.0116468575, 0.04346666, 0), (-0.0424984, 0.02211581, 0.05), (-0.042367123, 0.02238201, 0.05), (-0.044167295, 0.0255, 0.05), (-0.006265257, -0.047589354, 0.05), (-0.008325733, -0.0471795, 0.05), (-0.0018001712, -0.04788201, 0.05), (-0.0417458, 0.023641923, 0.05), (-0.041656747, 0.023822505, 0.05), (0.033941124, -0.033941124, 0.05), (0.03364095, -0.034204368, 0.05), (0.037950475, -0.02936934, 0.05), (-0.04123259, 0.024503801, 0.05), (-0.041113667, 0.024681782, 0.05), (0.047628984, -0.0056606373, 0.05), (0.04794637, 0.000818217, 0.05), (0.048, 0, 0.05), (-0.0429922, 0.021114482, 0.05), (-0.04280646, 0.021491116, 0.05), (-0.026675096, -0.03978178, 0.05), (-0.020877687, -0.043108974, 0.05), (-0.024, -0.041569218, 0.05), (-0.042643577, 0.021821417, 0.05), (-0.018368805, -0.044346217, 0.05), (-0.01472349, -0.045583636, 0.05), (-0.041837208, 0.023456568, 0.05), (0.028716749, -0.03841759, 0.05), (0.02922055, -0.03808096, 0.05), (-0.036765758, -0.030720247, 0.05), (-0.032006186, -0.03563802, 0.05), (-0.033941124, -0.033941124, 0.05), (-0.043463983, 0.020157801, 0.05), (-0.04320794, 0.020677, 0.05), (-0.04021969, 0.026019711, 0.05), (-0.040015087, 0.026325926, 0.05), (0.026894623, 0.039635092, 0.05), (0.02922055, 0.03808096, 0.05), (0.03211484, 0.035542734, 0.05), (-0.03808096, -0.02922055, 0.05), (-0.0408526, -0.0250725, 0.05), (-0.043775715, 0.019525666, 0.05), (-0.041569218, 0.024, 0.05), (-0.04145927, 0.02416455, 0.05), (0.041569218, -0.024, 0.05), (0.04440983, -0.018181406, 0.05), (0.044346217, -0.018368805, 0.05), (-0.047117855, 0.019516855, 0.05), (-0.04926222, 0.013199772, 0.05), (-0.042246863, 0.022625871, 0.05), (0.0047364044, -0.04768956, 0.05), (-8.817457e-18, -0.048, 0.05), (-0.04636444, -0.012423314, 0.05), (-0.04658142, -0.011332475, 0.05), (-0.044167295, -0.018731622, 0.05), (-0.044346217, -0.018368805, 0.05), (-0.044346217, 0.018368805, 0.05), (-0.044167295, 0.018731622, 0.05), (-0.04470373, 0.017315613, 0.05), (-0.040858056, 0.02506433, 0.05), (-0.04071801, 0.025273921, 0.05), (0.04366857, 0.019742934, 0.05), (0.044346217, 0.018368805, 0.05), (0.04595298, 0.013635442, 0.05), (-0.040989332, 0.024867862, 0.05), (0.047385726, 0.0072889724, 0.05), (0.047589354, 0.006265257, 0.05), (-0.04558758, 0.014711875, 0.05), (-0.047589354, -0.006265257, 0.05), (-0.047841933, -0.0024116405, 0.05), (-0.006265257, 0.047589354, 0.05), (-0.005861583, 0.04761581, 0.05), (-0.013476507, 0.04600693, 0.05), (-0.012423314, 0.04636444, 0.05), (-0.03808096, 0.02922055, 0.05), (-0.037347626, 0.030056758, 0.05), (-0.03830571, 0.028884187, 0.05), (-0.040402055, 0.025746787, 0.05), (0.033941124, 0.033941124, 0.05), (0.03669578, 0.030800045, 0.05), (-0.042135373, 0.02285195, 0.05), (-0.042030867, 0.02306387, 0.05), (0.012423314, -0.04636444, 0.05), (0.011167851, -0.04661417, 0.05), (0.017380428, -0.044681728, 0.05), (-0.041931883, 0.023264587, 0.05), (0.018368805, -0.044346217, 0.05), (0.023264587, -0.041931883, 0.05), (-0.041347407, 0.024331965, 0.05), (0.04636444, -0.012423314, 0.05), (0.04644233, -0.012031736, 0.05), (-0.041569218, -0.024, 0.05), (0.04636444, 0.012423314, 0.05), (-0.04636444, 0.012423314, 0.05), (-0.048, 5.8783044e-18, 0.05), (-0.047589354, 0.006265257, 0.05), (-0.03978178, 0.026675096, 0.05), (-0.03951078, 0.027080674, 0.05), (0.01486034, 0.04553718, 0.05), (0.018368805, 0.044346217, 0.05), (0.021114482, 0.0429922, 0.05), (0.008221636, 0.047200207, 0.05), (0.012423314, 0.04636444, 0.05), (-0.03918916, 0.027562011, 0.05), (-0.05056369, 0.006656836, 0.05), (0.024, -0.041569218, 0.05), (0.03808096, -0.02922055, 0.05), (0.047589354, -0.006265257, 0.05), (-0.012423314, -0.04636444, 0.05), (0.006265257, -0.047589354, 0.05), (-0.02922055, -0.03808096, 0.05), (-0.04056695, 0.0255, 0.05), (0.04056695, 0.0255, 0.05), (0.041569218, 0.024, 0.05), (2.9391522e-18, 0.048, 0.05), (0.0012871198, 0.047915637, 0.05), (-0.038797583, 0.02814805, 0.05), (-0.03553464, 0.032124072, 0.05), (-0.033941124, 0.033941124, 0.05), (-0.02922055, 0.03808096, 0.05), (-0.02183243, 0.042638145, 0.05), (-0.024, 0.041569218, 0.05), (0.03808096, 0.02922055, 0.05), (-0.018368805, 0.044346217, 0.05), (0.024, 0.041569218, 0.05), (0.006265257, 0.047589354, 0.05), (-0.04461502, 0.0058736787, 0), (-0.038971145, 0.0225, 0), (-0.04157458, 0.017220754, 0), (-0.04346666, 0.0116468575, 0), (0.021, -0.036373068, 0.003), (0.016072704, -0.03880294, 0.003), (0.02556798, -0.03332084, 0.003), (0.041640684, -0.0054821, 0.003), (0.042, 0, 0.003), (0.040568884, -0.0108704, 0.003), (0.03880294, -0.016072704, 0.003), (0.036373068, -0.021, 0.003), (-0.02556798, -0.03332084, 0.003), (-0.029698486, -0.029698486, 0.003), (-0.021, -0.036373068, 0.003), (-0.016072704, -0.03880294, 0.003), (-0.0108704, -0.040568884, 0.003), (-0.041640684, -0.0054821, 0.003), (-0.042, 5.1435166e-18, 0.003), (-0.036373068, -0.021, 0.003), (-0.03880294, -0.016072704, 0.003), (0.041640684, 0.0054821, 0.003), (0.040568884, 0.0108704, 0.003), (0.03880294, 0.016072704, 0.003), (0.036373068, 0.021, 0.003), (0.029698486, -0.029698486, 0.003), (0.0054821, -0.041640684, 0.003), (-7.715275e-18, -0.042, 0.003), (-0.0054821, -0.041640684, 0.003), (-0.040568884, -0.0108704, 0.003), (-0.03332084, -0.02556798, 0.003), (-0.03332084, 0.02556798, 0.003), (-0.029698486, 0.029698486, 0.003), (0.021, 0.036373068, 0.003), (0.016072704, 0.03880294, 0.003), (0.02556798, 0.03332084, 0.003), (0.0108704, 0.040568884, 0.003), (0.0054821, 0.041640684, 0.003), (2.5717583e-18, 0.042, 0.003), (-0.0054821, 0.041640684, 0.003), (0.029698486, 0.029698486, 0.003), (0.03332084, -0.02556798, 0.003), (0.0108704, -0.040568884, 0.003), (-0.021, 0.036373068, 0.003), (-0.016072704, 0.03880294, 0.003), (-0.041640684, 0.0054821, 0.003), (0.03332084, 0.02556798, 0.003), (-0.0108704, 0.040568884, 0.003), (-0.02556798, 0.03332084, 0.003), (-0.036373068, 0.021, 0.003), (-0.03880294, 0.016072704, 0.003), (-0.040568884, 0.0108704, 0.003)]
+            uniform token subdivisionScheme = "none"
+        }
+    }
+
+    def "Colisao"
+    {
+        def Cylinder "fundo" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            uniform token axis = "Z"
+            double height = 0.003
+            rel material:binding:physics = </pote_branco/FisicaMat> (
+                bindMaterialAs = "weakerThanDescendants"
+            )
+            uniform token purpose = "guide"
+            double radius = 0.045
+            double3 xformOp:translate = (0, 0, 0.0015)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "parede00"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 0
+            double3 xformOp:translate = (0.0465, 0, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede01"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 15
+            double3 xformOp:translate = (0.04491555092244168, 0.012035085597267214, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede02"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 30
+            double3 xformOp:translate = (0.0402701812759764, 0.023249999999999996, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede03"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 45
+            double3 xformOp:translate = (0.03288046532517446, 0.032880465325174454, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede04"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 60
+            double3 xformOp:translate = (0.023250000000000003, 0.0402701812759764, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede05"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 75
+            double3 xformOp:translate = (0.012035085597267224, 0.04491555092244167, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede06"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 90
+            double3 xformOp:translate = (2.847303808017596e-18, 0.0465, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede07"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 105
+            double3 xformOp:translate = (-0.012035085597267209, 0.04491555092244168, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede08"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 120
+            double3 xformOp:translate = (-0.02324999999999999, 0.0402701812759764, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede09"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 135
+            double3 xformOp:translate = (-0.032880465325174454, 0.03288046532517446, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede10"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 150
+            double3 xformOp:translate = (-0.04027018127597639, 0.023250000000000014, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede11"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 165
+            double3 xformOp:translate = (-0.04491555092244167, 0.012035085597267228, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede12"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 180
+            double3 xformOp:translate = (-0.0465, 5.694607616035192e-18, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede13"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 195
+            double3 xformOp:translate = (-0.044915550922441684, -0.012035085597267197, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede14"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 210
+            double3 xformOp:translate = (-0.040270181275976404, -0.023249999999999986, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede15"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 225
+            double3 xformOp:translate = (-0.032880465325174475, -0.03288046532517444, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede16"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 240
+            double3 xformOp:translate = (-0.02325000000000002, -0.04027018127597638, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede17"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 255
+            double3 xformOp:translate = (-0.01203508559726725, -0.04491555092244166, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede18"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 270
+            double3 xformOp:translate = (-8.541911424052788e-18, -0.0465, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede19"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 285
+            double3 xformOp:translate = (0.012035085597267193, -0.044915550922441684, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede20"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 300
+            double3 xformOp:translate = (0.02324999999999997, -0.04027018127597642, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede21"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 315
+            double3 xformOp:translate = (0.032880465325174454, -0.03288046532517447, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede22"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 330
+            double3 xformOp:translate = (0.04027018127597638, -0.02325000000000002, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+
+        def Xform "parede23"
+        {
+            float xformOp:rotateY = 6.8427734
+            float xformOp:rotateZ = 345
+            double3 xformOp:translate = (0.04491555092244166, -0.012035085597267252, 0.025)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateY"]
+
+            def Cube "geo" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </pote_branco/FisicaMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 2
+                float3 xformOp:scale = (0.0015, 0.006999861, 0.025179356)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+        }
+    }
+}
+
