@@ -17,6 +17,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VOZES = {"pm_alex": "masculina (Alex)", "pm_santa": "masculina (Santa)", "pf_dora": "feminina (Dora)"}
+INGLES = {"am_michael": "English, male (Michael)", "af_heart": "English, female (Heart)"}   # 31/12: carregam no primeiro uso (1ª vez baixa a voz e o modelo de inglês)
 
 
 def main():
@@ -29,7 +30,7 @@ def main():
     from kokoro import KPipeline
     t0 = time.time()
     pipe = KPipeline(lang_code="p", device=a.device)
-    trava = threading.Lock()
+    trava, pipes = threading.Lock(), {"p": pipe}
     with trava:   # aquece (a 1ª síntese de cada voz é mais lenta)
         for v in VOZES:
             for _ in pipe("Olá.", voice=v):
@@ -51,14 +52,16 @@ def main():
             u = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(u.query)
             if u.path == "/vozes":
-                return self._manda(json.dumps(VOZES, ensure_ascii=False).encode(), "application/json")
+                return self._manda(json.dumps(VOZES | INGLES, ensure_ascii=False).encode(), "application/json")
             if u.path == "/fala" and qs.get("texto"):
                 voz = qs.get("voz", ["pm_alex"])[0]
-                voz = voz if voz in VOZES else "pm_alex"
+                voz = voz if voz in VOZES | INGLES else "pm_alex"
                 vel = float(qs.get("vel", ["1.0"])[0])
                 t = time.perf_counter()
                 with trava:
-                    partes = [x.audio.numpy() for x in pipe(qs["texto"][0], voice=voz, speed=vel) if x.audio is not None]
+                    if voz[0] not in pipes:
+                        pipes[voz[0]] = KPipeline(lang_code=voz[0], device=a.device)
+                    partes = [x.audio.numpy() for x in pipes[voz[0]](qs["texto"][0], voice=voz, speed=vel) if x.audio is not None]
                 if not partes:
                     return self._manda(b"sem audio", "text/plain", 500)
                 buf = io.BytesIO()

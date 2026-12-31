@@ -5,7 +5,7 @@ import argparse, base64, json, os, queue, subprocess, sys, tempfile, threading, 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 AQUI = Path(__file__).resolve().parent
-ap = argparse.ArgumentParser(); ap.add_argument("--porta", type=int, default=8620); ap.add_argument("--ferramentas", type=int, default=8662); ap.add_argument("--modelo", default="claude-sonnet-5-6"); ap.add_argument("--esforco", default="low")
+ap = argparse.ArgumentParser(); ap.add_argument("--porta", type=int, default=8620); ap.add_argument("--ferramentas", type=int, default=8662); ap.add_argument("--modelo", default="claude-sonnet-5-6"); ap.add_argument("--esforco", default="low"); ap.add_argument("--idioma", default="pt", choices=["pt", "en"], help="en: o Claude fala e escreve em inglês, e a tela também")
 ap.add_argument("--mudo", type=float, default=20., help="s sem sinal do Claude até retomar sozinho"); ap.add_argument("--fora", default="http://10.9.8.232:8611/jpg/", help="página da simulação, para a câmera de fora"); ap.add_argument("--pasta", default=""); ap.add_argument("--cabine", default="", help="robô real: endereço da cabine; a mensagem do chat libera o robô sozinha")
 MODELOS = {"claude-haiku-5-5": "Haiku 5.5", "claude-sonnet-5-6": "Sonnet 5.6", "claude-opus-5-6": "Opus 5.6"}
 PASTA = None; VEZ = str(int(time.time()))
@@ -16,6 +16,18 @@ def robo(nome, e=None, espera=90):
     r = json.loads(urllib.request.urlopen(q, timeout=espera).read())
     if r.get("erro"): raise RuntimeError(str(r["resultado"])[:200])
     return r["resultado"]
+
+
+TELA_EN = {"Prometheus com Claude": "Prometheus with Claude", "Conversa nova": "New conversation", "Descansar braços": "Rest arms", ">Parar<": ">Stop<", ">Enviar<": ">Send<", "pensa muito": "thinks a lot", "pensa médio": "thinks some", "pensa pouco (rápido)": "thinks little (fast)",
+    "Peça, pergunte ou corrija. Enter envia; pode mandar no meio da ação.": "Ask or correct. Enter sends; you can write during a motion.", "De fora (só você vê)": "External (only you see it)", "Panorâmica": "Panoramic", "Punho direito": "Right wrist", "Punho esquerdo": "Left wrist", "Profundidade": "Depth",
+    "Faça um café completo": "Make a full coffee", "Pegue a caneca": "Pick up the mug", "Ponha a caneca no coador": "Put the mug under the dripper", "Pegue a colher do suporte": "Take the spoon from its stand", "O que você está vendo?": "What do you see?", "O que deu errado?": "What went wrong?", ">Contexto": ">Context", ">Cabeça ": ">Head ", "Usar câmera do PC": "Use PC camera"}
+
+
+def pagina():
+    h = (AQUI / "painel_claude.html").read_text()
+    if a.idioma == "en":
+        for k, v in TELA_EN.items(): h = h.replace(k, v)
+    return h.encode()
 
 
 def fala_robo(txt):
@@ -39,7 +51,7 @@ class Sessao:
             try:
                 with s.trava:
                     if not s.ocupado or s.ch or time.time() - s.vida < a.mudo: continue
-                    if s.voltas >= 3: s.fecha(); s.ocupado = False; s.poe("erro", texto="O Claude parou de responder 3 vezes seguidas. A mão ficou onde estava; mande a mensagem de novo."); s.situa(); fala_robo("Perdi a conexão. Me chama de novo, por favor."); continue
+                    if s.voltas >= 3: s.fecha(); s.ocupado = False; s.poe("erro", texto="O Claude parou de responder 3 vezes seguidas. A mão ficou onde estava; mande a mensagem de novo."); s.situa(); fala_robo("I lost my connection. Please call me again." if a.idioma == "en" else "Perdi a conexão. Me chama de novo, por favor."); continue
                     s.voltas += 1; s.poe("aviso", texto=f"O Claude ficou {a.mudo:.0f} s sem responder; retomando sozinho ({s.voltas}ª vez).")
                     msg = "[Aviso do programa, não da pessoa] A conexão caiu no meio da sua resposta e a conversa foi reaberta. " + ("Ações suas que JÁ foram executadas e podem não aparecer acima, em ordem: " + " | ".join(s.feitas) + ". Não as repita. " if s.feitas else "") + ("A pessoa disse neste pedido: " + " / ".join(s.ditas) + ". " if s.ditas else "") + "Continue o pedido de onde parou, sem comentar a queda; se precisar, comece com ver()."
                     s.fecha(); s.abre(); s.vida = time.time(); s.proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": msg}}) + "\n"); s.proc.stdin.flush(); s.situa()
@@ -55,7 +67,7 @@ class Sessao:
         import importlib, servidor_textos as X; importlib.reload(X); real = json.loads(robo("_estado"))["real"]      # mudou as instruções: vale na próxima conversa
         (s.d / "f.json").write_text(json.dumps(X.FERRAMENTAS_REAL if real else X.FERRAMENTAS)); (s.d / "mcp.json").write_text(json.dumps({"mcpServers": {"robo": {"command": sys.executable, "args": [str(AQUI / "mcp_gemini.py"), str(a.ferramentas), str(s.d / "f.json")]}}}))
         cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", s.modelo, "--effort", s.esforco, "--tools", "", "--mcp-config", str(s.d / "mcp.json"), "--strict-mcp-config",
-               "--allowedTools", "mcp__robo", "--setting-sources", "", "--system-prompt", X.sistema(real), *(("--session-id", s.id) if s.nova else ("--resume", s.id))]
+               "--allowedTools", "mcp__robo", "--setting-sources", "", "--system-prompt", X.sistema(real, a.idioma), *(("--session-id", s.id) if s.nova else ("--resume", s.id))]
         s.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=s.d, env={k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"})
         s.nova = False; threading.Thread(target=s.le, args=(s.proc,), daemon=True).start()
 
@@ -166,7 +178,7 @@ class Web(BaseHTTPRequestHandler):
     def do_GET(self):
         c, _, q = self.path.partition("?")
         try:
-            if c == "/": return self.manda((AQUI / "painel_claude.html").read_bytes(), "text/html; charset=utf-8")
+            if c == "/": return self.manda(pagina(), "text/html; charset=utf-8")
             if c == "/estado": F.olhou = time.time(); return self.manda({**F.est, "modelos": MODELOS, "modelo": S.modelo, "esforco": S.esforco, "pasta": str(PASTA)})
             if c.startswith("/cam/"): F.olhou = time.time(); im = F.i.get(c[5:]); return self.manda(im, "image/jpeg") if im else self.manda({}, cod=404)
             if c.startswith("/foto/"): return self.manda((PASTA / Path(c).name).read_bytes(), "image/jpeg")

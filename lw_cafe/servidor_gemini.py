@@ -680,7 +680,7 @@ class Servidor(O.ServidorOpus):
             if n != self.vez_voz: continue      # chegou fala mais nova: esta ficou velha
             arq = Path.home() / ".cache/voz_gemini" / (hashlib.md5(f"{self.a.voz}|{txt}".encode()).hexdigest() + ".wav"); arq.parent.mkdir(parents=True, exist_ok=True)
             try:
-                if not arq.exists() and self.a.voz.startswith("p"):      # Kokoro, na PGX (túnel do gemini_real.sh)
+                if not arq.exists() and self.a.voz[2:3] == "_":      # Kokoro, na PGX (túnel do gemini_real.sh)
                     arq.write_bytes(urllib.request.urlopen("http://127.0.0.1:8099/fala?" + urllib.parse.urlencode({"texto": txt, "voz": self.a.voz}), timeout=10).read())
                 if not arq.exists(): fala(txt, str(arq), self.a.voz, proxy=None, voltas=1)
                 w = wave.open(str(arq)); x = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(float); y = np.clip(resample_poly(x, 16000, w.getframerate()), -32767, 32767).astype(np.int16)      # o G1 toca 16 kHz mono

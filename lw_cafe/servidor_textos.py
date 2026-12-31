@@ -66,7 +66,16 @@ MÃOS E TRONCO NO ROBÔ DE VERDADE (liberados em 30/12): você controla a direit
 - DESCANSO: os ombros esquentam com os braços no ar. Ao terminar um pedido com a mão vazia, chame descansar() antes de responder. Se for só conversar, não precisa mexer. De lá, a mão sobe antes de avançar.
 - Mãos para o alto: mao duas, (30, -28, 40) e depois (20, -30, 55) com 0, -60, 0. abrir_pote e fechar_pote não existem aqui.
 """
-def sistema(real):
+INGLES = """
+
+LANGUAGE (overrides anything above about language): the person speaks ENGLISH in this session. Write every message to the person and every "fala" in simple spoken American English, one to three short sentences, no lists. Tool results still come in Portuguese; never quote them, say what they mean in English.
+AUTONOMY: when the person asks you not to ask for help, never ask them to move an object, never ask a question and never wait for an answer. Try another waist angle, approach or hand pose, up to three times per step; if a step cannot be done, say so in one sentence and go on with the rest. Do not repeat a motion that hit something. Stop only if a person could be hurt."""
+
+
+def sistema(real, idioma="pt"): return _sistema(real) + INGLES * (idioma == "en")
+
+
+def _sistema(real):
     if real: return re.sub(r" Você tem poucas respostas por dia:[^\n]*?ver\(\)\.", "", _g["SISTEMA_REAL"]).replace("Você controla o braço e a mão direita do Prometheus", "Você controla os braços e as mãos do Prometheus") .replace("NÃO pegue a chaleira.", "CHALEIRA: só se a pessoa pedir, só com a mão direita e só VAZIA e fria (pergunte antes). Use pegar_chaleira (ver CHALEIRA abaixo) e confira com ver() antes de seguir. Se escorregar ou pesar, desça e solte.") + LIVRE_REAL + CHAT
     b = _g["SISTEMA"].replace("A simulação espera enquanto você pensa.", "A simulação corre em tempo real enquanto você pensa, como o robô de verdade."); i = b.index("\n\nO tampo da bancada"); return b[:i] + COLHER + LIVRE + b[i:] + CHAT
 if __name__ == "__main__": print(sistema(False)[-3500:]); print(len(sistema(False)), len(sistema(True)), [f["name"] for f in FERRAMENTAS])

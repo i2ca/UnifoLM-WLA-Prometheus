@@ -191,3 +191,11 @@ Ele mostra o comando que deve ser rodado na PGX. **O robô se move**: fique com 
 Situação em 30/12/2026, no robô real: caneca no coador, e pegar, inclinar (vazia) e devolver a chaleira já funcionaram, com
 ajuda da pessoa em alguns momentos. Abrir o pote de café ainda não foi confirmado. Faltam no git: `suporte.usda` e
 `scoop_punho.usda` (suporte da colher; `faz_suporte.py` os gera).
+
+Em inglês (conversa, voz e tela), já no Opus:
+
+```bash
+IDIOMA=en MODELO=claude-opus-5-6 bash cafe_claude_real.sh
+```
+
+A voz em inglês baixa na PGX no primeiro uso.
