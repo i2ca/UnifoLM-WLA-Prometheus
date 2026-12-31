@@ -690,7 +690,7 @@ class Studio(QtWidgets.QMainWindow):
             self._post("painel", "/rearmar", "robô liberado (rearme pedido ao init)")
 
     # as poses do painel do init (painel_diagnostico.py /pose_inicial?tipo=...)
-    POSES = (("gravacao", "pose de gravação"), ("descanso", "pose de descanso (fria, punho fechado)"),
+    POSES = (("gravacao", "pose de gravação"), ("descanso", "pose de descanso (fria, mão aberta)"),
              ("inicial", "pose inicial"))
 
     def _pose_painel(self, tipo, nome):

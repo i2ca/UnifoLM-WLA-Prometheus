@@ -2,8 +2,8 @@
 """Dataset do café feito no Isaac (gera_dataset.py) -> LeRobot v3.0 no formato do UnifoLM-WLA, uma pasta por tarefa.
 
 Mesmas regras do converte_dataset_dex3_wla.py: pose da mão e cintura da ação = MEDIDAS; dedos (fig6d) = COMANDO.
-Câmeras: head_stereo_left e head_depth (640x360 + 60 px pretos em cima e embaixo). A simulação não tem punhos nem
-pressão: essas colunas NÃO existem aqui (máscara desligada no treino, em vez de imagem preta ou zero falso).
+Câmeras: head_stereo_left e head_depth (640x360 + 60 px pretos em cima e embaixo). A simulação não tem punhos, e as
+cozinhas 1-3 não têm pressão: essas colunas NÃO existem aqui (máscara desligada no treino, em vez de imagem preta ou zero falso).
 Só entram os aprovados; validação = os que o gerador marcou (divisao).
 
     python converte_sim_wla.py BRUTO DESTINO --cozinhas 1 --split SPLIT.json --cpus 40
@@ -15,10 +15,11 @@ from pathlib import Path
 import av
 import numpy as np
 import pandas as pd
-sys.path[:0] = [str(Path.home() / "DEV/UnifoLM-WLA-Prometheus/lerobot-ext/wla"), str(Path.home() / "DEV/UnifoLM-WLA-Prometheus/lerobot-ext/wla/treino")]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1]), str(Path.home() / "DEV/UnifoLM-WLA-Prometheus/lerobot-ext/wla"), str(Path.home() / "DEV/UnifoLM-WLA-Prometheus/lerobot-ext/wla/treino")]
 from converte_dataset_dex3_wla import CINTURA, PERNAS, fig6d, pose6
 from fk_g1 import FK, NOMES
 from frases_sim import FRASES
+from tato import kpa
 
 CAMS = {"observation.images.head_stereo_left": 0, "observation.images.head_depth": 360}
 DEDOS = {"left": ("thumb_0", "thumb_1", "thumb_2", "middle_0", "middle_1", "index_0", "index_1"),      # ordem do SDK
@@ -34,6 +35,8 @@ def tabela(z):
         o[f"observation.state.{l}_fig6d"] = fig6d(S[:, [ns.index(d) for d in ded]], l); o[f"action.{l}_fig6d"] = fig6d(A[:, [na.index(d) for d in ded]], l)
         i = 0 if l == "left" else 6; o[f"observation.state.{l}_leg"] = o[f"action.{l}_leg"] = q[:, i:i + 6].astype(np.float32)
     o["observation.state.waist_state_joint"] = o["action.waist_action_joint"] = q[:, 12:15].astype(np.float32)
+    if "tato_N" in z.files and len(z["tato_N"]) == n:      # cozinhas 4+: 9 almofadas por mão em kPa, com o ruído do sensor real
+        k = kpa(z["tato_N"], np.random.default_rng(n)); o["observation.state.left_pressure"], o["observation.state.right_pressure"] = k[:, :9], k[:, 9:]
     o["action.base_command"] = np.tile(np.float32([0, 0, 0, .74]), (n, 1))
     return {k: v.astype(np.float32) for k, v in o.items()}
 
@@ -76,6 +79,8 @@ def main():
     with ProcessPoolExecutor(a.cpus) as ex:
         for pasta, frase in FRASES.items():
             eps = sorted(d for k in a.cozinhas for d in (a.bruto / "aprovados" / pasta).glob(f"c{k:02d}_*")); eps = eps[:a.max] if a.max else eps
+            if not eps:
+                print("SEM EPISÓDIOS", pasta, flush=True); continue
             nome = "Sim_Cafe_" + pasta; dst = a.destino / nome; tmp = a.destino / f".tmp_{pasta}"; tmp.mkdir(parents=True)
             for d in ("data/chunk-000", "meta/episodes/chunk-000", *(f"videos/{c}/chunk-000" for c in CAMS)):
                 (dst / d).mkdir(parents=True)
@@ -97,7 +102,7 @@ def main():
                 assert m == ini, (c, m, ini)
             pd.concat(tabs, ignore_index=True).to_parquet(dst / "data/chunk-000/file-000.parquet", index=False); pd.DataFrame(metas).to_parquet(dst / "meta/episodes/chunk-000/file-000.parquet", index=False)
             pd.DataFrame({"task_index": [0]}, index=pd.Index([frase], name="task")).to_parquet(dst / "meta/tasks.parquet")
-            info = json.loads(json.dumps(modelo)); info["features"] = {k: v for k, v in info["features"].items() if "wrist" not in k and "pressure" not in k and "panoramica" not in k}
+            info = json.loads(json.dumps(modelo)); info["features"] = {k: v for k, v in info["features"].items() if "wrist" not in k and ("pressure" not in k or k in tabs[0].columns) and "panoramica" not in k}
             info.update(total_episodes=len(metas), total_frames=ini, total_tasks=1, splits={"train": f"0:{len(metas)}"}); json.dump(info, open(dst / "meta/info.json", "w"), indent=1)
             faltam = [k for k in info["features"] if k not in tabs[0].columns and k not in CAMS]; assert not faltam, faltam
             json.dump({"ids": ids}, open(dst / "meta/origem.json", "w")); split[nome] = {"val": val, "excluidos": [], "treino": [e for e in range(len(metas)) if e not in val]}

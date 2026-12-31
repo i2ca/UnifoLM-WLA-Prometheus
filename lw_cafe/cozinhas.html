@@ -1,13 +1,42 @@
 <!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Prometheus nas cozinhas</title>
-<style>body{margin:0;background:#15181c;color:#e8eaed;font:15px system-ui}header{position:sticky;top:0;background:#1d2127;padding:10px 14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;z-index:1}h1{font-size:17px;margin:0 auto 0 0}button{background:#2b313a;color:inherit;border:0;border-radius:6px;padding:9px 12px;font:inherit}button[aria-pressed=true]{background:#2f6fde}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:12px;padding:12px}main.uma .c:not(.sel){display:none}.c{background:#1d2127;border-radius:8px;overflow:hidden}.c img{width:100%;display:block;aspect-ratio:16/9;object-fit:contain;background:#000}.c p{margin:0;padding:9px 12px;display:flex;justify-content:space-between;gap:10px}.ok{color:#6fd08c}.ruim{color:#ffb454}</style>
-<header><h1>Prometheus nas cozinhas</h1><span id="st">conectando…</span><button data-c="fora">De fora</button><button data-c="head_stereo_left">Cabeça</button><button data-c="head_depth">Profundidade</button><button data-c="head_panoramica">Panorâmica</button></header><main></main>
+<style>
+:root{--fundo:#101317;--painel:#191e24;--linha:#2a313a;--txt:#e9ecef;--fraco:#97a1ad;--azul:#3d7bf0;--ok:#62c98a;--ruim:#f2a54a}
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;background:var(--fundo);color:var(--txt);font:15px/1.4 system-ui,sans-serif;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:10px 16px;background:var(--painel);border-bottom:1px solid var(--linha)}h1{font-size:16px;margin:0}
+#st{color:var(--fraco)}#st::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;background:var(--ruim)}#st.ok::before{background:var(--ok)}
+nav{margin-left:auto;display:flex;gap:4px}button{font:inherit;font-size:14px;color:var(--fraco);background:none;border:0;border-radius:6px;padding:7px 11px;cursor:pointer}button:hover{color:var(--txt)}button[aria-pressed=true]{background:var(--linha);color:var(--txt)}:focus-visible{outline:2px solid var(--azul);outline-offset:2px}
+#acao{padding:9px 16px;font-size:17px;font-weight:600;min-height:42px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#acao:empty{display:none}
+main{flex:1;min-height:0;display:grid;gap:8px;padding:0 16px 10px}
+figure{margin:0;min-width:0;min-height:0;position:relative;background:#000;border-radius:8px;overflow:hidden;cursor:pointer}figure img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}figure.corta img{object-fit:cover}
+figcaption{position:absolute;left:8px;bottom:8px;max-width:calc(100% - 16px);background:#0c0f12cc;padding:3px 9px;border-radius:5px;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+main.um{grid-template-columns:2fr 1fr;grid-auto-rows:1fr}main.um figure:first-child{grid-row:1/-1;grid-row-end:span var(--n,2)}main.solo figure:not(.sel){display:none}main.solo{grid-template-columns:1fr!important}main.solo figure{grid-row:auto!important}
+footer{display:flex;gap:6px 18px;flex-wrap:wrap;padding:8px 16px;border-top:1px solid var(--linha);background:var(--painel);font-size:14px;color:var(--fraco)}footer:empty{display:none}footer b{color:var(--txt);font-variant-numeric:tabular-nums}
+.vazio{place-self:center;color:var(--fraco);text-align:center}
+@media(max-aspect-ratio:1/1){main{padding:0 8px 8px}main.um{grid-template-columns:repeat(var(--n,2),1fr);grid-template-rows:1.9fr 1fr;grid-auto-rows:auto}main.um figure:first-child{grid-row:auto;grid-column:1/-1}nav{margin-left:0;width:100%}nav button{flex:1;padding:8px 4px}}
+</style>
+<header><h1>Prometheus nas cozinhas</h1><span id="st">conectando…</span><nav></nav></header><div id="acao"></div><main></main><footer></footer>
 <script>
-let cam="head_stereo_left";const M=document.querySelector("main"),S=document.getElementById("st"),el={};
-const bs=[...document.querySelectorAll("button")];function marca(){bs.forEach(b=>b.setAttribute("aria-pressed",b.dataset.c==cam))}bs.forEach(b=>b.onclick=()=>{cam=b.dataset.c;marca()});marca();
-function cria(k){const d=document.createElement("div");d.className="c";d.innerHTML=`<img alt="Cozinha ${k}"><p><b>${k}</b><span></span></p>`;M.append(d);const i=d.querySelector("img");i.onclick=()=>{const s=d.classList.toggle("sel");M.classList.toggle("uma",s)};
-const prox=()=>{if(!d.isConnected)return;if(document.hidden||d.offsetParent===null)return setTimeout(prox,500);i.src=`/jpg/${cam}/${k}?${Date.now()}`};i.onload=()=>setTimeout(prox,60);i.onerror=()=>setTimeout(prox,1500);prox();return d.querySelector("span")}
-setInterval(async()=>{try{const e=await(await fetch("/estado")).json(),vivo=e.fase=="ao vivo",parou=vivo&&e.idade>10;
-S.textContent=(e.nome?e.nome+": ":"")+(parou?"teste encerrado, últimas imagens":vivo?`ao vivo, ${e.fps} quadros/s`:e.fase);S.className=vivo&&!parou?"ok":"ruim";
-if(vivo){for(const k in el)if(!(k in e.cozinhas)){el[k].closest(".c").remove();delete el[k]}}
-const bf=document.querySelector("[data-c=fora]");bf.hidden=!e.fora;for(const k in e.cozinhas){el[k]??=cria(k);const f=Object.keys(e.cozinhas[k].fora_do_lugar_mm);el[k].className=f.length?"ruim":"ok";const ac=e.cozinhas[k].acao;if(ac){el[k].className="ok";el[k].textContent=ac;continue}el[k].textContent=f.length?"saiu do lugar: "+f.map(n=>n.replace("_"," ")).join(", "):"objetos no lugar"}}catch{S.textContent="sem conexão";S.className="ruim"}},1500)
+const $=s=>document.querySelector(s),M=$("main"),NOME={head_stereo_left:"Cabeça",fora:"De fora",head_depth:"Profundidade",head_panoramica:"Panorâmica"};
+let cam="head_stereo_left",chave="",sel=null,ks=[],fora=false;
+// cada imagem busca a próxima só depois que a anterior chegou
+function foto(c,k,leg){const f=document.createElement("figure"),i=new Image(),id=c+k;f.className=c=="head_panoramica"||c=="fora"?"":"corta";f.innerHTML="<figcaption></figcaption>";f.lastChild.textContent=leg;i.alt=leg;f.prepend(i);f.id=id;
+ const prox=()=>{if(!f.isConnected)return;if(document.hidden||f.offsetParent===null)return setTimeout(prox,400);i.src=`/jpg/${c}/${k}?${Date.now()}`};i.onload=()=>setTimeout(prox,60);i.onerror=()=>setTimeout(prox,1500);
+ f.onclick=()=>{sel=sel==id?null:id;amplia()};setTimeout(prox);return f}
+function amplia(){M.classList.toggle("solo",!!sel);for(const f of M.children)f.classList.toggle("sel",f.id==sel)}
+function monta(){const cs=Object.keys(NOME).filter(c=>c!="fora"||fora),um=ks.length==1;if(!cs.includes(cam))cam=cs[0];sel=null;M.className=um?"um":"";
+ M.style.cssText="";if(um){M.style.setProperty("--n",cs.length-1);M.replaceChildren(...[cam,...cs.filter(c=>c!=cam)].map(c=>foto(c,ks[0],NOME[c])))}
+ else if(ks.length){grade();M.replaceChildren(...ks.map(k=>foto(cam,k,"Robô "+k)))}
+ $("nav").replaceChildren(...cs.map(c=>{const b=document.createElement("button");b.textContent=NOME[c];b.setAttribute("aria-pressed",c==cam);b.onclick=()=>{cam=c;monta()};return b}))}
+// vários robôs: escolhe as colunas em que a imagem 16:9 fica maior sem rolar a página
+function grade(){if(ks.length<2)return;const w=M.clientWidth||innerWidth,h=M.clientHeight||innerHeight*.8;let m=[0,1];for(let c=1;c<=ks.length;c++){const l=Math.min(w/c,h/Math.ceil(ks.length/c)*16/9);if(l>m[0])m=[l,c]}M.style.gridTemplateColumns=`repeat(${m[1]},1fr)`;M.style.gridAutoRows="1fr"}
+addEventListener("resize",grade);
+async function atualiza(){const S=$("#st");try{const e=await(await fetch("/estado")).json(),vivo=e.fase=="ao vivo",fim=vivo&&e.idade>10;
+ S.textContent=fim?"teste encerrado, últimas imagens":vivo?`ao vivo, ${Math.round(e.fps)} quadros/s`:e.fase;S.className=vivo&&!fim?"ok":"";
+ const n=vivo?Object.keys(e.cozinhas):[],c=n.join()+!!e.fora;if(c!=chave){chave=c;ks=n;fora=!!e.fora;monta()}
+ if(!n.length&&!$(".vazio")){M.className="";M.style.cssText="";M.innerHTML='<p class="vazio">Nenhuma imagem ainda.<br>A página atualiza sozinha quando a simulação abrir.</p>'}
+ $("#acao").textContent=n.length==1?e.cozinhas[n[0]].acao||"":"";
+ if(n.length>1)for(const k of n){const f=document.getElementById(cam+k);if(f)f.lastChild.textContent=`Robô ${k}`+(e.cozinhas[k].acao?`: ${e.cozinhas[k].acao}`:"")}
+ $("footer").replaceChildren(...Object.entries(vivo&&e.contas||{}).filter(([,v])=>v[0]+v[1]).map(([t,[a,r]])=>{const s=document.createElement("span"),b=document.createElement("b");b.textContent=`${a} de ${a+r}`;s.append(t[0].toUpperCase()+t.slice(1)+" ",b);return s}))
+}catch{S.textContent="sem conexão";S.className=""}}
+atualiza();setInterval(atualiza,1500);
 </script></html>

@@ -7,6 +7,7 @@ FRASES = {
     "pegar_a_chaleira": "Pick up the electric kettle by its handle.",
     "derramar_a_chaleira_no_coador": "Pour the kettle into the coffee dripper.",
     "colocar_a_chaleira_na_base": "Place the kettle on its base.",
+    "fazer_o_café": "Make the coffee: put the white mug under the dripper, pour the kettle into the dripper, put the kettle back on its base, then take the mug out and leave it on the counter.",
     "abrir_a_tampa_do_pote_de_café": "Open the lid of the coffee jar.",
     "fechar_a_tampa_do_pote_de_café": "Close the lid of the coffee jar."}
 _E = {"pegar_a_caneca": "pegar_a_chaleira", "colocar_a_caneca_no_coador": "colocar_a_caneca_na_bancada", "pegar_a_caneca_do_coador": "pegar_a_chaleira",

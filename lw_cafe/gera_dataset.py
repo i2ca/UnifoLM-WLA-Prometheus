@@ -15,13 +15,20 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+for v in ("OMP", "OPENBLAS", "MKL"):
+    os.environ[f"{v}_NUM_THREADS"] = "1"
+import numpy  # noqa: F401  ANTES do Isaac: ele muda o OpenBLAS para 16 linhas, que giram à toa e derrubam os quadros/s
 from isaaclab.app import AppLauncher
 ap = argparse.ArgumentParser()
 ap.add_argument("--pasta", required=True); ap.add_argument("--cozinha", type=int, default=1); ap.add_argument("--n", type=int, default=3)
 ap.add_argument("--mundo", type=int, default=0); ap.add_argument("--mundos", type=int, default=1); ap.add_argument("--cota", type=int, default=300, help="episódios aprovados por tarefa nesta cozinha (todos os mundos somados)")
 ap.add_argument("--conta_tudo", action="store_true", help="demonstração: a cota conta tentativas, boas ou ruins")
-ap.add_argument("--so", default="", help="só estas correntes: caneca,chaleira,pote"); ap.add_argument("--dev", action="store_true", help="recarrega tarefas.py quando ele muda e não para na cota")
+ap.add_argument("--so", default="", help="só estas correntes: caneca,chaleira,pote"); ap.add_argument("--varia", action="store_true", help="mesa, luz e cor mudam a cada episódio (varia.py)"); ap.add_argument("--dev", action="store_true", help="recarrega tarefas.py quando ele muda e não para na cota")
 ap.add_argument("--wla", default="", help="ws://...: TESTE do WLA. O roteiro prepara a cena até a tarefa e o modelo faz a tarefa; --cota = tentativas por tarefa (todos os mundos)")
+ap.add_argument("--colados", default="", help="objetos presos na bancada, ex.: coador")
+ap.add_argument("--tempo", type=float, default=1.0, help="teste: multiplica o tempo máximo de cada tentativa")
+ap.add_argument("--fora", action="store_true", help="câmera de fora no lugar da panorâmica no vídeo (demonstração, não serve de dataset)")
+ap.add_argument("--encadeia", action="store_true", help="teste: se o modelo pegar a chaleira, ele mesmo segue e derrama no coador")
 ap.add_argument("--tarefas", default="", help="teste: só as tarefas cujo nome contém um destes textos (vírgula)"); ap.add_argument("--semente0", type=int, default=500000, help="teste: posições que nunca saíram no dataset")
 AppLauncher.add_app_launcher_args(ap); ap.set_defaults(device="cpu"); a = ap.parse_args()
 VIVO, PASTA = Path("/dev/shm/lw_cafe"), Path(a.pasta).expanduser(); VIVO.mkdir(exist_ok=True)
@@ -33,7 +40,7 @@ def publica(nome, dados):
 
 
 def estado(**k):
-    publica(f"estado_{a.mundo}.json", json.dumps({"nome": f"cozinha {a.cozinha}", "pedidas": IDS, "fora": False, "t": time.time(), **k}).encode())
+    publica(f"estado_{a.mundo}.json", json.dumps({"nome": f"cozinha {a.cozinha}", "pedidas": IDS, "fora": a.fora, "t": time.time(), **k}).encode())
 
 
 estado(fase="abrindo o Isaac Sim", cozinhas={})
@@ -51,11 +58,12 @@ _l = lambda s, x: [f"{s}_{n}_joint" for n in x]
 ACAO = _l("left", T._B) + _l("right", T._B) + ["waist_yaw_joint"] + _l("left_hand", ("thumb_0", "thumb_1", "thumb_2", "middle_0", "middle_1", "index_0", "index_1")) + _l("right_hand", T._M)
 _p = ("hip_pitch", "hip_roll", "hip_yaw", "knee", "ankle_pitch", "ankle_roll")
 MEDIDO = ACAO + _l("left", _p) + _l("right", _p) + ["waist_roll_joint", "waist_pitch_joint"]
-OBJS = list(T.FIXOS)
+OBJS = list(T.FIXOS); COLADOS = [x for x in a.colados.split(",") if x]
 if a.wla:
     import politica_wla as W
     W.Politica.JUNTAS, W.Politica.INI = T.JUNTAS, {l: T.INI[l] for l in "DE"}; WLA = W.Cliente(a.wla); print("WLA", {k: WLA.meta.get(k) for k in ("default_unnorm_key", "action_chunk_size")}, flush=True)
-    FILA = [(c, k) for _ in range(-(-a.cota // a.mundos)) for c, ts in T.CORRENTES.items() for k, x in enumerate(ts) if not a.tarefas or any(y in x[0] for y in a.tarefas.split(","))]
+    if "fazer o café" in a.tarefas: T.CORRENTES["cafe"] = [("fazer o café", lambda E: iter(()), "D")]; T.PRESO["cafe"] = "copo"      # tudo numa cena só (servidor_gemini.py)
+    FILA = [(c, k) for _ in range(-(-a.cota // a.mundos)) for c, ts in T.CORRENTES.items() for k, x in enumerate(ts) if not a.tarefas or any(y[1:] == x[0] if y[:1] == "=" else y in x[0] for y in a.tarefas.split(","))]
 
 
 def quat(R):
@@ -98,20 +106,27 @@ class Robo:
     def comeca(self):
         nome, f, lado = T.CORRENTES[self.corrente][self.k]; self.nome = nome; self.E.comeca(f, lado); self.antes = {o: POSE(self.e, o) for o in OBJS}; self.traco = []; self.rel0 = None
         self.id = f"c{a.cozinha:02d}_s{IDS[self.e]}_{self.semente % 1000000:06d}"; self.info = nome
-        self.D = {k: [] for k in ("estado", "acao", "fase", "objetos")}
+        self.D = {k: [] for k in ("estado", "acao", "fase", "objetos", "tato_N")}
         self.grava = a.dev or a.conta_tudo or feitos(nome) < COTA_MIN
         if a.wla:      # só a tarefa testada é do modelo (e só ela é gravada)
-            self.grava = self.k == self.testa[1]; self.info = ("WLA: " if self.grava else "roteiro: ") + nome
+            self.grava = self.k == self.testa[1] or a.encadeia and self.corrente == "chaleira" and self.k == 1; self.info = ("WLA: " if self.grava else "roteiro: ") + nome
             if self.grava:
-                self.P = W.Politica(WLA, self.E, nome, lambda: OBS(self.e)); self.E.passo = self.P.passo
+                self.P = W.Politica(WLA, self.E, nome, lambda: OBS(self.e), tempo=a.tempo, tato=TATO and (lambda: __import__("tato").kpa(TATO(self.e), self.rng))); self.E.passo = self.passo_wla; self.no_ar = 0
         if self.grava:
             t = PASTA / "andamento" / f"{self.id}_{T.CORRENTES[self.corrente][self.k][0].replace(' ', '_')}"; t.mkdir(parents=True, exist_ok=True); self.tmp = t
             self.rec = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{CAM_W}x{3 * CAM_H}", "-r", "30", "-i", "-", "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "21", "-g", "30",
                                          "-pix_fmt", "yuv420p", str(t / "video.mp4")], stdin=subprocess.PIPE)
 
+    def passo_wla(self):
+        """Na cadeia, pegar a chaleira termina quando ela fica 1 s no ar, em pé: aí vem a frase de derramar."""
+        if a.encadeia and self.nome == "pegar a chaleira":
+            p, R = POSE(self.e, "chaleira"); self.no_ar = self.no_ar + 1 if p[2] - self.antes["chaleira"][0][2] > .075 and T.tombo(R) < 25 else 0
+            if self.no_ar >= 30: return False
+        return self.P.passo()
+
     def quadro(self, fut, est, alvo):
         """Guarda a observação (antes do passo) e a ação mandada nela."""
-        self.D["estado"].append(est); self.D["acao"].append(alvo); self.D["fase"].append(self.E.fase); P = [POSE(self.e, o) for o in OBJS]; self.D["objetos"].append(np.array([np.r_[p, quat(R)] for p, R in P], np.float32))
+        self.D["estado"].append(est); self.D["acao"].append(alvo); self.D["fase"].append(self.E.fase); self.D["tato_N"].append(TATO(self.e)) if TATO else None; P = [POSE(self.e, o) for o in OBJS]; self.D["objetos"].append(np.array([np.r_[p, quat(R)] for p, R in P], np.float32))
         o = T.PRESO[self.corrente]; pw, Rw = self.E.punho_real(); po, Ro = self.E.pose(o)
         if self.E.fase in ("levantar", "tirar do coador") or self.nome.startswith("pegar") and self.rel0 is not None:      # escorregão: quanto o objeto anda dentro da mão depois de fechar
             x = Rw.T @ (po - pw); self.rel0 = x if self.rel0 is None else self.rel0; self.E.escorrega = float(np.linalg.norm(x - self.rel0))
@@ -121,7 +136,7 @@ class Robo:
             rec = self.rec; e = self.e
 
             def poe():
-                q, Z = fut.result(); rec.stdin.write(np.concatenate([q["head_stereo_left"][e], colore_prof(Z[e]), q["head_panoramica"][e]]).tobytes())
+                q, Z = fut.result(); rec.stdin.write(np.concatenate([q["head_stereo_left"][e], colore_prof(Z[e]), q["fora" if a.fora else "head_panoramica"][e]]).tobytes())
             self.pend = [x for x in self.pend if not x.done() or x.result()] + [self.fila.submit(poe)]
 
     def fim(self):
@@ -132,12 +147,12 @@ class Robo:
             d = np.linalg.norm(H[:, i, :3] - H[0, i, :3], axis=1); m = np.argmax(d > .004)
             if d[m] > .004:
                 quando[o] = f"{self.D['fase'][m]} {m / 30:.1f}s"
-        nota, motivo, med = T.avalia(self.nome, self.E, self.antes, self.traco); ok = nota >= T.NOTA_MIN
+        nota, motivo, med = T.nota_cafe(H, OBJS) if self.corrente == "cafe" else T.avalia(self.nome, self.E, self.antes, self.traco); ok = bool(nota >= (100 if self.corrente == "cafe" else T.NOTA_MIN))
         if a.wla:
             self.E.lado = T.CORRENTES[self.corrente][self.k][2]; med["mao_objeto_mm"] = round(float(np.linalg.norm(self.E.punho_real()[0] - self.E.pose(T.PRESO[self.corrente])[0]) * 1000), 1); med["ms_por_consulta"] = round(float(np.median(self.P.ms)))
             if ok and self.nome.split()[0] in ("colocar", "abrir", "fechar") and med["mao_objeto_mm"] < (255 if "chaleira" in self.nome else 200):      # demonstrações: 225 a 414 mm depois de soltar (chaleira 281+)
                 nota, ok, motivo = 0., False, "não soltou o objeto"
-            self.testa = None
+            if not (a.encadeia and ok and self.nome == "pegar a chaleira"): self.testa = None
         r = dict(id=self.id, tarefa=self.nome, nota=nota, aprovado=ok, motivo=motivo, medidas=med, mexeu_quando=quando, cozinha=a.cozinha, simulacao=IDS[self.e], semente=self.semente, divisao="validacao" if zlib.crc32(self.id.encode()) % 10 == 0 else "treino",
                  quadros=len(self.D["fase"]), erro_ik_mm=round(float(self.E.erro), 1), robo=self.robo, lugares=self.L, extra=self.ex)
         print("NOTA", json.dumps({k: r[k] for k in ("tarefa", "nota", "motivo", "medidas", "mexeu_quando", "id", "quadros", "erro_ik_mm")}, ensure_ascii=False), flush=True)
@@ -146,7 +161,7 @@ class Robo:
 
             def fecha():
                 rec.stdin.close(); cod = rec.wait()
-                np.savez_compressed(tmp / "dados.npz", estado=np.array(D["estado"], np.float32), acao=np.array(D["acao"], np.float32), fase=np.array(D["fase"]), objetos=np.array(D["objetos"]), nomes_estado=MEDIDO, nomes_acao=ACAO, nomes_objetos=OBJS)
+                np.savez_compressed(tmp / "dados.npz", estado=np.array(D["estado"], np.float32), acao=np.array(D["acao"], np.float32), fase=np.array(D["fase"]), objetos=np.array(D["objetos"]), tato_N=np.array(D["tato_N"], np.float32), nomes_estado=MEDIDO, nomes_acao=ACAO, nomes_objetos=OBJS)
                 (tmp / "nota.json").write_text(json.dumps(r, ensure_ascii=False, indent=1))
                 if cod == 0:
                     fut_dest.parent.mkdir(parents=True, exist_ok=True); os.replace(tmp, fut_dest)
@@ -157,7 +172,7 @@ class Robo:
         self.k += 1; self.ultima = f"{nota:.0f}" + (f" ({motivo})" if motivo else ""); return ok
 
 
-CONTA, SEQ = {}, {}
+CONTA, SEQ, TATO = {}, {}, None
 COTA_MIN = -(-a.cota // a.mundos)      # parte deste mundo
 for p in PASTA.glob("*provados/*/*/nota.json"):      # religou: conta o que este mundo já fez nesta cozinha
     r = json.loads(p.read_text())
@@ -177,10 +192,19 @@ def proxima(e):
 
 
 def main():
-    sim = SimulationContext(SimulationCfg(dt=1 / 120, device=a.device, render_interval=4)); cena = InteractiveScene(config(a.n, compensa_peso=True)); orig = cena.env_origins.cpu().numpy()
+    sim = SimulationContext(SimulationCfg(dt=1 / 120, device=a.device, render_interval=4)); cfg = config(a.n, compensa_peso=True, colados=COLADOS)
+    if a.fora:      # mesma câmera de fora da ponte_isaac.py
+        import isaaclab.utils.math as UM; from isaaclab.assets import AssetBaseCfg; from isaaclab.sim import PinholeCameraCfg
+        olho = torch.tensor([[-.55, 1.15 * LUGARES[a.cozinha][2], 1.60]]); g = UM.quat_from_matrix(UM.create_rotation_matrix_from_view(olho, torch.tensor([[.36, -.05, .98]]), "Z"))[0]
+        cfg.fora = AssetBaseCfg(prim_path="{ENV_REGEX_NS}/fora", spawn=PinholeCameraCfg(focal_length=19, clipping_range=(.05, 50)), init_state=AssetBaseCfg.InitialStateCfg(pos=tuple(olho[0].tolist()), rot=tuple(g.tolist())))
+    cena = InteractiveScene(cfg); orig = cena.env_origins.cpu().numpy()
     for e in range(a.n):
         estado(fase=f"montando a cozinha {a.cozinha} ({e + 1} de {a.n})", cozinhas={}); poe_cozinha(sim.stage, e, a.cozinha, orig[e])
-    estado(fase="preparando a física e as câmeras", cozinhas={}); sim.reset(); cams = CamerasDoRobo(a.n)
+    estado(fase="preparando a física e as câmeras", cozinhas={}); VARIA = __import__("varia").Varia(sim.stage, a.n, int(time.time())) if a.varia else None; sim.reset(); cams = CamerasDoRobo(a.n, ("fora",) if a.fora else ())
+    if T.JEITO2:
+        import tato; global TATO; sen = cena["tato"]; sf = lambda l: [np.sign(x) for x in [T.MAO_ALCA[1], T.MAO_ALCA[2], T.MAO_ALCA[5], T.MAO_ALCA[6], T.MAO_ALCA[3], T.MAO_ALCA[4]]] if l == "right" else [-np.sign(x) for x in [T.MAO_ALCA[1], T.MAO_ALCA[2], T.MAO_ALCA[5], T.MAO_ALCA[6], T.MAO_ALCA[3], T.MAO_ALCA[4]]]
+        TT = tato.Tato(sen.body_names, T.XML, {l: sf(l) for l in ("left", "right")}); ib = [cena["robot"].body_names.index(x) for x in sen.body_names]; print("TATO", TT.nomes, flush=True)
+        TATO = lambda e: TT.le(sen.data.net_forces_w[e].cpu().numpy(), cena["robot"].data.body_quat_w[e, ib].cpu().numpy())
     r = cena["robot"]; q0 = r.data.default_joint_pos.clone(); N = r.joint_names; ia = [N.index(x) for x in ACAO]; im = [N.index(x) for x in MEDIDO]; il = {l: [N.index(x) for x in js] for l, js in T.JUNTAS.items()}; iw = N.index("waist_yaw_joint")
     r.write_joint_state_to_sim(q0, torch.zeros_like(q0)); r.set_joint_position_target(q0); cena.write_data_to_sim()
     ded = [i for i, x in enumerate(N) if "_hand_" in x]      # dedos com a força da Dex3 real, não os 300 Nm do USD
@@ -199,11 +223,19 @@ def main():
 
     def recomeca(rs):
         for x in rs:
+            if VARIA: print("VARIA", x.semente, json.dumps(VARIA.troca(x.e, x.semente)), flush=True)
             e = x.e; base[e] = x.robo; g = T.Rz(x.robo[2]); i = torch.tensor([e]); q = q0[[e]].clone(); q[0, il["D"]] = torch.tensor(x.E.q["D"], dtype=torch.float32); q[0, il["E"]] = torch.tensor(x.E.q["E"], dtype=torch.float32)
             z = raiz0[[e]].clone(); z[0, :3] = torch.tensor(np.array([x.robo[0], x.robo[1], T.PELVIS]) + orig[e]); z[0, 3:7] = torch.tensor(quat(g)); r.write_root_pose_to_sim(z, env_ids=i); r.write_joint_state_to_sim(q, torch.zeros_like(q), env_ids=i)
             for o, (ox, oy, oz, og) in x.L.items():
-                p = g @ np.array([ox, oy, TAMPO + oz + .002]) + (x.robo[0], x.robo[1], 0) + orig[e]
-                cena[o].write_root_pose_to_sim(torch.tensor([np.r_[p, quat(g @ T.Rz(np.radians(og)))]], dtype=torch.float32), env_ids=i); cena[o].write_root_velocity_to_sim(torch.zeros(1, 6), env_ids=i)
+                p = g @ np.array([ox, oy, TAMPO + oz + (0 if o in COLADOS else .002)]) + (x.robo[0], x.robo[1], 0) + orig[e]
+                cena[o].write_root_pose_to_sim(torch.tensor([np.r_[p, quat(g @ T.Rz(np.radians(og)) @ T.GIRO.get(o, np.eye(3)))]], dtype=torch.float32), env_ids=i)
+                if o not in COLADOS: cena[o].write_root_velocity_to_sim(torch.zeros(1, 6), env_ids=i)
+
+    def poe_colados(x):
+        g = T.Rz(x.robo[2])
+        for o in COLADOS:
+            ox, oy, oz, og = x.L[o]; p = g @ np.array([ox, oy, TAMPO + oz]) + (x.robo[0], x.robo[1], 0) + orig[x.e]
+            cena[o].write_root_pose_to_sim(torch.tensor([np.r_[p, quat(g @ T.Rz(np.radians(og)))]], dtype=torch.float32), env_ids=torch.tensor([x.e]))
 
     def MED(e):
         q = r.data.joint_pos[e].cpu().numpy().astype(float); return {l: q[il[l][:7]] for l in "DE"}, q[iw]
@@ -212,6 +244,7 @@ def main():
         q, Z = fut_atual[0].result(); m = r.data.joint_pos[e].cpu().numpy().astype(float); return dict(zip(N, m)), q["head_stereo_left"][e], colore_prof(Z[e])
 
     fut_atual = [None]; globals().update(POSE=POSE, MED=MED, OBS=OBS)
+    sim.step(render=False)      # sem um passo antes, o coador preso ficaria no lugar de fábrica, dentro da caneca
     ROBOS.extend(Robo(e) for e in range(a.n)); sorteados = [x for x in ROBOS if x.nova()]; recomeca(sorteados)
     for _ in range(4):
         sim.step(render=False)
@@ -228,6 +261,7 @@ def main():
                 continue
             if x.espera:
                 x.espera -= 1
+                poe_colados(x)      # objeto preso ignora a primeira mudança de lugar, antes de a física andar
                 if not x.espera:
                     x.comeca()
             elif not x.E.passo():
@@ -258,15 +292,15 @@ def main():
             if len(x.pend) > 30:
                 x.pend[-15].result()
         try:
-            olhada = (VIVO / "olhando").read_text()
+            olhada = (VIVO / "olhando_todas").read_text().split()
         except OSError:
-            olhada = ""
+            olhada = []
         for c in (*cams.NOMES, "head_depth"):
-            if (n % 60 == 1 or c == olhada and n % 6 == 0) and len(pend) < 30:
+            if (n % 60 == 1 or c in olhada and n % 6 == 0) and len(pend) < 30:
                 def mostra(c=c, fut=fut):
                     q, Z = fut.result()
                     for e, i in enumerate(IDS):
-                        publica(f"{c}_{i}.jpg", jpeg(q[c][e] if c == "head_panoramica" else publica_cabeca(colore_prof(Z[e]) if c == "head_depth" else q[c][e])))
+                        publica(f"{c}_{i}.jpg", jpeg(q[c][e] if c in ("head_panoramica", "fora") else publica_cabeca(colore_prof(Z[e]) if c == "head_depth" else q[c][e])))
                 pend.append(pagina.submit(mostra))
         pend = [x for x in pend if not x.done() or x.result()]; ritmo = ritmo[-90:] + [time.time()]
         if n % 15 == 0:

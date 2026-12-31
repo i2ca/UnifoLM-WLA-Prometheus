@@ -462,7 +462,7 @@ class PoseInicial:
             mm = int(low.mode_machine)
             alvo = rota[-1]
             q = dict(rota[0])
-            fecha = tipo == "descanso"
+            fecha = False   # 29/12: a mão termina ABERTA também no descanso (era: fecha = tipo == "descanso"); viaja fechada
             print(f"[diagnóstico] pose {tipo}: {len(rota) - 1} trecho(s), de punho fechado; a mão "
                   f"{'fica fechada' if fecha else 'só abre no fim'}", flush=True)
             # 12/11: SEMPRE viaja de punho fechado (mais compacto; não bate dedo na perna nem na mesa)

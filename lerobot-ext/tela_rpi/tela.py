@@ -32,7 +32,7 @@ BOTOES = [("TRAVAR", "panico", (138, 31, 31), None),
           ("Rearmar", "rearmar", (31, 111, 58), "Rearmar a ponte?\n(o cogumelo precisa estar solto)"),
           ("Pose de\ngravação", "pose:gravacao", (31, 79, 138), "Ir para a pose de GRAVAÇÃO?"),
           ("Pose\ninicial", "pose:inicial", (36, 64, 95), "Ir para a pose INICIAL?"),
-          ("Descanso", "pose:descanso", (74, 58, 31), "Ir para o DESCANSO\n(punho fechado)?")]
+          ("Descanso", "pose:descanso", (74, 58, 31), "Ir para o DESCANSO\n(mão aberta)?")]
 
 
 # ── fontes de dados ─────────────────────────────────────────────────────────────────────────────────────

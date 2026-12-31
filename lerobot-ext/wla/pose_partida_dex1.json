@@ -202,7 +202,7 @@
  "coador": "02/10: mediana do 1º quadro dos 50 episódios de copo_no_coador_2026-10-01 — mão dir. à frente na altura da mesa (36,6/-24,6/16,5 cm) SEGURANDO a caneca (dedos ~0,9); use com --segura-mao-dir",
  "left_descanso": [
   0.291,
-  0.2185,
+  0.4185,
   -0.0297,
   0.9824,
   0.0453,
@@ -211,7 +211,7 @@
  ],
  "right_descanso": [
   0.2923,
-  -0.2178,
+  -0.4178,
   0.0289,
   0.9804,
   -0.0503,
@@ -223,7 +223,7 @@
   0.0,
   0.0
  ],
- "descanso_nota": "06/10: braços baixados ao lado do corpo, cotovelo ~56°, coluna reta — pose FRIA para esperar entre testes (pitch da cintura ~1,7 Nm, contra ~17 Nm na de gravação)",
+ "descanso_nota": "06/10: braços baixados ao lado do corpo, cotovelo ~56°, coluna reta — pose FRIA para esperar entre testes (pitch da cintura ~1,7 Nm, contra ~17 Nm na de gravação); 29/12: ombros 0,20 rad mais abertos (pulso +6,5 cm e ponta da mão +9,2 cm longe da cintura) e mão ABERTA no fim",
  "left_gravacao_baixa": [
   -0.6417,
   0.9432,

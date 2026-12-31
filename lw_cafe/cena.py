@@ -10,8 +10,11 @@ from pxr import Gf, Usd, UsdPhysics
 import isaaclab.sim as sim_utils
 from isaaclab.assets import AssetBaseCfg, RigidObjectCfg
 from isaaclab.scene import InteractiveSceneCfg
+from isaaclab.sensors import ContactSensorCfg
 from isaaclab.utils.math import convert_camera_frame_orientation_convention
 from cameras_prometheus import CAMERAS, H as CAM_H, W as CAM_W, publica_cabeca
+import tarefas as _T
+from tarefas import INI, JEITO2, JUNTAS, PELVIS
 from lugares import FRENTE_X, LUGARES, TAMPO, cozinha_no_robo, zona_ocupada
 from robo_unitree import G129_CFG_WITH_DEX3_BASE_FIX as G1_CFG   # robô oficial da Unitree
 
@@ -25,8 +28,8 @@ class CamerasDoRobo:
     8-12 ms por quadro quase sem depender do nº de cozinhas (medido 29/12), então 1 produto em vez de 2."""
     NOMES = ("head_stereo_left", "head_panoramica")
 
-    def __init__(self, n):
-        cams = [f"/World/envs/env_{e}/Robot/torso_link/{c}" for c in self.NOMES for e in range(n)]
+    def __init__(self, n, extra=()):
+        self.NOMES = self.NOMES + tuple(extra); cams = [f"/World/envs/env_{e}/{'' if c in extra else 'Robot/torso_link/'}{c}" for c in self.NOMES for e in range(n)]
         self.n, self.col = n, int(np.ceil(np.sqrt(len(cams)))); self.W, self.H = CAM_W, CAM_H
         self.rp = rep.create.render_product_tiled(cameras=cams, tile_resolution=(self.W, self.H))
         self.an = {x: rep.AnnotatorRegistry.get_annotator(x, device="cuda:0", do_array_copy=False) for x in ("rgb", "distance_to_image_plane")}
@@ -51,6 +54,7 @@ class CamerasDoRobo:
 OBJ = {"base_eletrica": (.52, -.36, 0, 0), "chaleira": (.52, -.36, .016, -90), "pote": (.40, .22, .001, 0),
        "tampa": (.40, .22, .062, 0), "scoop": (.27, .30, .001, 90), "pote_branco": (.56, .32, 0, 0),
        "tampa_branca": (.56, .32, .050, 0), "coador": (.46, .07, 0, 180), "copo": (.36, -.15, 0, 0)}
+if _T.COLHER: OBJ |= {"suporte": (.27, .14, 0, 0), "scoop": (.27, .126, .06, 0)}
 # postura média do 1o quadro do cafe3_03 (robô real) com as mãos 17 cm mais altas (postura.py 0.17): a bancada é 13,5 cm
 # mais alta que a nossa mesa e, na postura original, as mãos começariam dentro do tampo
 POSE = {"left_shoulder_pitch": -.916, "left_shoulder_roll": .710, "left_shoulder_yaw": .559, "left_elbow": -.318,
@@ -97,23 +101,29 @@ def jpeg(im):
     return cv2.imencode(".jpg", cv2.cvtColor(np.ascontiguousarray(im), cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
 
 
-def config(n, compensa_peso=False):
+if JEITO2:
+    POSE = {n[:-6]: float(v) for l in "DE" for n, v in zip(JUNTAS[l][:7], INI[l])}
+
+
+def config(n, compensa_peso=False, colados=()):      # colados: objetos presos na bancada (a posição ainda é sorteada a cada episódio)
     cfg = InteractiveSceneCfg(num_envs=n, env_spacing=16.0, replicate_physics=False)
     cfg.luz = AssetBaseCfg(prim_path="/World/luz", spawn=sim_utils.DomeLightCfg(intensity=900.0))
     rob = G1_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
     if compensa_peso:      # o controlador do G1 real compensa o peso do braço; sem isso ele cede ~2 cm
         rob.spawn = rob.spawn.replace(rigid_props=rob.spawn.rigid_props.replace(disable_gravity=True))
     # pernas como o robô real em pé no cafe3_03 (joelhos ~0,47); com isso a pelvis fica ~2 cm abaixo dos 0,793 m de pernas retas
-    rob.init_state = rob.init_state.replace(pos=(0, 0, .775), joint_pos={
+    rob.init_state = rob.init_state.replace(pos=(0, 0, PELVIS), joint_pos={
         **rob.init_state.joint_pos, **{f"{n}_joint": v for n, v in POSE.items()},
         **{f"{l}_{n}_joint": v for l in ("left", "right") for n, v in (("hip_pitch", -.32), ("knee", .47), ("ankle_pitch", -.18))}})
     cfg.robot = rob
     for n, (x, y, dz, g) in OBJ.items():
         g = np.radians(g) / 2
         setattr(cfg, n, RigidObjectCfg(prim_path="{ENV_REGEX_NS}/" + n, spawn=sim_utils.UsdFileCfg(
-            usd_path=str(AQUI / f"objetos_usd/{n}.usda"),
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(max_depenetration_velocity=1.0)),
+            usd_path=str(AQUI / f"objetos_usd/{n + '_punho' * (n == 'scoop' and _T.COLHER)}.usda"),
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(max_depenetration_velocity=1.0, kinematic_enabled=True if n in colados else None)),
             init_state=RigidObjectCfg.InitialStateCfg(pos=(x, y, TAMPO + dz + .002), rot=(np.cos(g), 0, 0, np.sin(g)))))
+    if JEITO2:
+        cfg.tato = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*_hand_.*", update_period=0.0, history_length=4)
     for n, c in CAMERAS.items():
         fx, fy, cx, cy = c["K"]; q = convert_camera_frame_orientation_convention(torch.tensor([c["rot"]]), origin="ros", target="opengl")[0]
         setattr(cfg, n, AssetBaseCfg(prim_path="{ENV_REGEX_NS}/Robot/torso_link/" + n, spawn=sim_utils.PinholeCameraCfg.from_intrinsic_matrix(

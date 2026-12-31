@@ -89,6 +89,21 @@ def pontos(q, inteiro=False):
     return r
 
 
+def polegares(q):
+    """29/12: pontos ao longo dos dois polegares da Dex3 ABERTA, em qualquer giro da base dele (N,3), no pelvis.
+    A ponta fica a ~13 cm do eixo da mão: escapava do filtro do próprio braço e virava um obstáculo de 24 cm colado no
+    robô ("afaste uns 21 cm") sempre que a mão ficava aberta na frente da câmera."""
+    Rt, tt = tronco(q)
+    r = []
+    for lado, s in (("left", -1.0), ("right", 1.0)):
+        R, t = Rt, tt
+        for j, i in zip(_ARM[lado], BRACO[lado]):
+            R, t = _anda(R, t, j, q.get(i, 0.0))
+        for g in np.radians([-60, -30, 0, 30, 60]):
+            r += [t + R @ np.array([0.065, s * c * np.cos(g), c * np.sin(g)]) for c in (0.06, 0.09, 0.12)]
+    return np.array(r)
+
+
 def camera(q):
     """Pose da D435i (quadro ÓTICO: z para a frente, x direita, y baixo) no pelvis."""
     Rt, tt = tronco(q)
@@ -113,6 +128,8 @@ def mapa_alturas(d_mm, K, q):
         if len(p):
             dist = np.linalg.norm(p[:, None, :] - a[None], axis=2).min(1)
             p = p[dist > 0.13]
+    if len(p):                                           # e os polegares abertos (raio curto: não some com o que está perto)
+        p = p[np.linalg.norm(p[:, None, :] - polegares(q)[None], axis=2).min(1) > 0.05]
     nx, ny = int((X1 - X0) / CEL), int(2 * Y1 / CEL)
     H = np.full((nx, ny), np.nan, np.float32)
     ix, iy = ((p[:, 0] - X0) / CEL).astype(int), ((p[:, 1] + Y1) / CEL).astype(int)

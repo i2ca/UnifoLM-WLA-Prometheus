@@ -180,6 +180,8 @@ class ServidorOpus:
                 pedido = json.loads(self.rfile.read(n) or b"{}")
                 nome, inp = pedido.get("nome", ""), pedido.get("entrada") or {}
                 srv.diz(f"🔧 {nome}({json.dumps(inp, ensure_ascii=False)})")
+                if nome == "_fala" and hasattr(srv, "le_resposta"):      # 30/12: a resposta escrita do Claude sai em voz alta, mesmo com o executor parado
+                    return self._json({"resultado": srv.le_resposta(str(inp.get("texto", ""))), "erro": False})
                 if time.time() - srv.est.t_obs > 3:
                     return self._json({"resultado": "o executor não está consultando: suba a cabine e dê uma tarefa",
                                        "erro": True})

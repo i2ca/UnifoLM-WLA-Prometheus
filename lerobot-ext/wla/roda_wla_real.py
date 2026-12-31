@@ -266,6 +266,8 @@ def main():
                          "não contar com ela")
     ap.add_argument("--voz", choices=["g1", "piper", "nenhuma"], default="g1",
                     help="o robô fala o que vai fazer: g1 = voz interna do G1; piper = voz dos alertas; nenhuma")
+    ap.add_argument("--esquerda-juntas", action="store_true",
+                    help="30/12: braço esquerdo pelas juntas que o servidor do Claude resolve com a 20 travada (action.left_q)")
     ap.add_argument("--braco-esquerdo", choices=["parado", "ativo"], default="ativo",
                     help="parado = o braço esquerdo fica na pose inicial (só a MÃO abre/fecha) — o punho esquerdo do "
                          "Prometheus está travado e, sem ele, a IK levava o braço para cima e para trás (29/09)")
@@ -597,7 +599,7 @@ def main():
             if not a.ensaio and not a.sem_maos:
                 mao_sock.send(json.dumps(msg).encode("utf-8"))
 
-    def envia_maos_fig6d(f6s):
+    def envia_maos_fig6d(f6s, giro=None):
         """Modelo Dex3: fig6d (0..1 por dedo) -> as 7 juntas; fechamento = média dos 6.
 
         FORÇA LIMITADA (01/10): com a maçã na mão o dedo nunca chega ao alvo "fechado", e com o alvo no limite
@@ -609,6 +611,8 @@ def main():
         for l, f6 in f6s.items():
             fech_mao[l] = float(np.mean(f6))
             q_alvo = fig6d_para_dex3(np.clip(np.asarray(f6, float), 0.0, 1.0) * a.fecha_max, l)
+            if giro and l in giro:   # 30/12: giro do polegar (junta 0), que não está no fig6d; só o servidor do Claude manda
+                q_alvo[0] = float(np.clip(giro[l], -0.9, 0.9))
             qm = maos.q.get(l)
             if qm is not None and len(qm) == 7:
                 qm = np.asarray(qm, float)
@@ -713,6 +717,8 @@ def main():
                "observation.state.left_gripper": np.array([garras["left"]], np.float32),
                "observation.state.right_gripper": np.array([garras["right"]], np.float32),
                "observation.state.lower_body": q[:15].astype(np.float32), "instruction": instr}
+        if a.esquerda_juntas:   # 30/12: com o pulso esquerdo travado, o servidor do Claude resolve as juntas do braço (action.left_q)
+            obs["observation.state.left_q"] = q[15:22].astype(np.float32)
         if dex3:
             for l in ("left", "right"):
                 # --dedos-estado zero: os datasets até 02/10 gravaram as juntas da Dex3 como 0 (defeito no
@@ -1326,9 +1332,16 @@ def main():
                             p_alvo = p_cmd + dp * (lim / np.linalg.norm(dp))
                             stats["cortes"][l] += 1
                         q_ant = q_ik.copy()
-                        q_ik, ep, _ = fk.ik(q_ik, l, R_alvo, p_alvo, iters=15, lo=lo_caixa, hi=hi_caixa,
-                                            peso_rot=a.peso_rot_esq if l == "left" else a.peso_rot,
-                                            q_repouso=q_part, peso_repouso=a.peso_repouso)
+                        if l == "left" and "action.left_q" in acao:
+                            # 30/12: juntas já resolvidas com a 20 fixa (a IK daqui travava ou jogava o braço para trás)
+                            q_ik[BRACO[l]] = np.clip(np.asarray(acao["action.left_q"][0][k], float),
+                                                     np.maximum(fk.lo, lo_caixa)[BRACO[l]], np.minimum(fk.hi, hi_caixa)[BRACO[l]])
+                            # a ordem foi cortada pela caixa ou pela distância entre as mãos: fica onde está
+                            ep = 1.0 if np.linalg.norm(alvos_p[l] - v[:3]) > 0.03 else 0.0
+                        else:
+                            q_ik, ep, _ = fk.ik(q_ik, l, R_alvo, p_alvo, iters=15, lo=lo_caixa, hi=hi_caixa,
+                                                peso_rot=a.peso_rot_esq if l == "left" else a.peso_rot,
+                                                q_repouso=q_part, peso_repouso=a.peso_repouso)
                         stats["erros"][l] = max(stats["erros"][l], ep)
                         if ep * 100 > a.erro_ik_max_cm:   # a IK não chega: não deixa o braço sair andando
                             q_ik[BRACO[l]] = q_ant[BRACO[l]]
@@ -1359,7 +1372,8 @@ def main():
                                 elif l in trava_fecha and tc < trava_fecha[l][0]:
                                     dedos[l] = trava_fecha[l][1]
                                     segura_braco[l] = max(segura_braco.get(l, 0.0), tc + dt)
-                        envia_maos_fig6d(dedos)
+                        envia_maos_fig6d(dedos, {l: float(np.ravel(acao[f"action.{l}_polegar0"])[0]) for l in ("left", "right")
+                                                 if f"action.{l}_polegar0" in acao})
                     else:
                         envia_maos({l: float(acao[f"action.{l}_gripper"][0][k, 0]) for l in ("left", "right")})
                     narra(atual["frase"], fech_mao)

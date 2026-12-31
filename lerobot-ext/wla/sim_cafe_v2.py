@@ -23,6 +23,7 @@ O que mudou em relação ao sim_cafe_wla.py (que continua existindo):
 """
 import argparse
 import base64
+import copy
 import json
 import os
 import queue
@@ -55,14 +56,26 @@ W, H = 640, 480
 # 26/11: tampo a 0,785 m (~1 cm abaixo da pelvis): no robô real a pega fica 4 cm ACIMA da pelvis (mao_medida_cm do
 # teste do v9); com a lab_table da NVIDIA (0,685) a mão em pé não alcançava a caneca pela lateral
 TAMPO_Z = 0.785
+# 28/12: tampo maior (profundidade x largura, m); a borda da frente continua no mesmo lugar (x = 0,1226)
+MESA_TAMANHO = (0.90, 1.40)
+MESA_FRENTE_X = 0.1226
+# 28/12: "unitree" = a física do unitree_mujoco (opções padrão do MuJoCo: dt 2 ms, Euler, cone piramidal,
+# impratio 1, sem ar; dedos com motor de TORQUE e o PD do Dex3 calculado aqui, como a ponte do SDK);
+# "nvidia" = como a cena do RoboCasa veio (impratio 20, cone elíptico, densidade/viscosidade, dedos de posição)
+FISICA = "nvidia"
+OBJETOS_XML = AQUI.parents[1] / "unitree-g1-mujoco/cena_v2/objetos/objetos_cafe.xml"
+# 28/12: posições (x, y sobre o tampo, yaw em graus) dos objetos medidos (desenhos técnicos de 15/09/2026),
+# no arranjo da foto mesa_cafe.jpg: chaleira na base à direita, pote de café marrom (com a tampa) à esquerda
+OBJETOS_POS = {"base_eletrica": (0.52, -0.36, 0), "chaleira": (0.52, -0.36, -90), "pote": (0.40, 0.22, 0),
+               "tampa": (0.40, 0.22, 0), "scoop": (0.27, 0.30, 90), "pote_branco": (0.56, 0.32, 0)}
+CANECA_Z = 0.045     # meia altura da caneca (90 mm no desenho CAN-001)
 # 25/11: SEM câmeras de punho na simulação (o punho simulado não se parece com o real; o modelo aprende pela cabeça,
 # e nos dados de simulação os punhos entram como câmera AUSENTE). True = volta com os suportes D435.
 PUNHOS_CAM = False
 # 26/11: aparência da mesa e luz (o gerador de dataset sorteia por episódio: sorteia_aparencia)
 MESA_ESTILO = {"tipo": "cor", "rgba": "0.78 0.78 0.76 1"}
 LUZ = {}
-MADEIRA_PNG = os.path.expanduser("~/DEV/GR00T-WholeBodyControl/decoupled_wbc/dexmg/gr00trobocasa/robocasa/models/"
-                                 "assets/objects/omniverse/locomanip/lab_table/textures/Image_0.png")
+MADEIRA_PNG = str(NVIDIA_XML.parent / "assets/lab_table_Image_0.png")   # 28/12: vem junto da cena_v2 do repositório
 
 
 def sorteia_aparencia(rng, tampo=(0.765, 0.805)):
@@ -123,6 +136,11 @@ def _camera_punho(corpo, lado):
 
 def monta_xml(caneca_xy, coador_xy, cabeca_pitch_graus=0.0):
     raiz = ET.parse(NVIDIA_XML).getroot()
+    # 28/12: malhas/texturas relativas ao XML (from_xml_string resolveria pelo diretório atual)
+    comp = raiz.find("compiler")
+    for k in ("meshdir", "texturedir"):
+        if comp.get(k) and not os.path.isabs(comp.get(k)):
+            comp.set(k, str(NVIDIA_XML.parent / comp.get(k)))
     asset, mundo = raiz.find("asset"), raiz.find("worldbody")
     # 1) fora: maçã, prato e as DUAS mesas da NVIDIA (a nossa entra na altura do real)
     for b in list(mundo):
@@ -151,8 +169,9 @@ def monta_xml(caneca_xy, coador_xy, cabeca_pitch_graus=0.0):
     for g in mundo.iter("geom"):
         if g.get("material") == "table_PBR_Material":
             g.set("material", "mesa_branca")
-    # mesa branca nossa: tampo 0,74 x 1,17 m (o da lab_table), 4 cm de espessura, pernas até o chão
-    mx, my, hx, hy = 0.4926, -0.006, 0.37, 0.585
+    # mesa branca nossa: tampo MESA_TAMANHO (era 0,74 x 1,17 m, o da lab_table), 4 cm de espessura, pernas até o chão
+    hx, hy = MESA_TAMANHO[0] / 2, MESA_TAMANHO[1] / 2
+    mx, my = MESA_FRENTE_X + hx, -0.006
     mesa = _sub(mundo, "body", name="mesa", pos=f"{mx} {my} 0")
     _sub(mesa, "geom", name="mesa_tampo", type="box", size=f"{hx} {hy} 0.02", pos=f"0 0 {TAMPO_Z - 0.02}",
          material="mesa_branca", friction="1 0.005 0.0001", group=1)
@@ -167,11 +186,11 @@ def monta_xml(caneca_xy, coador_xy, cabeca_pitch_graus=0.0):
     _sub(asset, "material", name="mat_coador", texture="tex_coador", specular="0.3", shininess="0.3")
     _sub(asset, "material", name="mat_caneca", rgba="0.97 0.97 0.97 1", specular="0.4", shininess="0.5")
     cx, cy = caneca_xy
-    caneca = _sub(mundo, "body", name="caneca", pos=f"{cx} {cy} {TAMPO_Z + 0.049}")
+    caneca = _sub(mundo, "body", name="caneca", pos=f"{cx} {cy} {TAMPO_Z + CANECA_Z}")
     _sub(caneca, "freejoint", name="junta_caneca")
     _sub(caneca, "geom", name="visual_caneca", type="mesh", mesh="mesh_copo", material="mat_caneca", contype=0,
-         conaffinity=0, group=1, euler="1.5708 -1.5708 0", pos="0 0.013 -0.045")
-    _sub(caneca, "geom", name="colisao_caneca", type="cylinder", size="0.039 0.048", rgba="0.95 0.35 0.2 0.6", mass="0.25",
+         conaffinity=0, group=1, density=0, euler="1.5708 -1.5708 0", pos="0 0.013 -0.045")
+    _sub(caneca, "geom", name="colisao_caneca", type="cylinder", size=f"0.040 {CANECA_Z}", rgba="0.95 0.35 0.2 0.6", mass="0.28",
          condim=4, friction="1.6 0.1 0.005", solimp="0.95 0.99 0.001", solref="0.004 1", group=3)
     # a alça da malha aponta para +y (medido: sonda_alca); a caixa estava em -y por engano e a palma batia nela
     _sub(caneca, "geom", name="colisao_alca", type="box", size="0.006 0.018 0.035", pos="0 0.057 -0.006",
@@ -182,14 +201,27 @@ def monta_xml(caneca_xy, coador_xy, cabeca_pitch_graus=0.0):
     # girado 90°: a haste (no -y da malha) fica no FUNDO (+x): a mão chega pela direita e a alça da caneca (+y) entra
     # livre embaixo do funil
     coador = _sub(mundo, "body", name="coador", mocap="true", pos=f"{ox} {oy} {TAMPO_Z}", quat="0.7071068 0 0 0.7071068")
-    _sub(coador, "geom", name="visual_coador", type="mesh", mesh="mesh_coador", material="mat_coador",
-         pos="0 0 0", contype=0, conaffinity=0, group=1)   # a malha já tem a base em z = 0
+    if OBJETOS_XML.exists():
+        # 28/12: coador nas medidas do SUP-001 (base 80, haste 205, filtro 70): visuais da cena Ψ0; a haste da Ψ0
+        # fica em -x do corpo -> gira 180° para ela ir para o FUNDO (+x), como antes; colisão só na haste
+        frag = _objetos_medidos(asset)
+        giro = _sub(coador, "body", name="coador_medido", quat="0 0 0 1")
+        for g in frag["coador"].findall("geom"):
+            if g.get("contype") == "0":
+                giro.append(g)
+        _sub(giro, "geom", name="coador_haste", type="box", size="0.004 0.004 0.0985", pos="-0.0395 0 0.1035",
+             rgba=cor_col(), group=3)
+    else:
+        _sub(coador, "geom", name="visual_coador", type="mesh", mesh="mesh_coador", material="mat_coador",
+             pos="0 0 0", contype=0, conaffinity=0, group=1)   # a malha já tem a base em z = 0
     cor = "0.95 0.35 0.2 0.6"
     # 25/11: base e boca do funil SEM colisão (barravam a caneca ao entrar embaixo do funil); só a haste colide
     _sub(coador, "geom", name="coador_base", type="cylinder", size=f"{0.052 * K:.4f} {0.004 * K:.4f}",
          pos=f"0 {0.0045 * K:.4f} {0.004 * K:.4f}", rgba=cor, group=3, contype=0, conaffinity=0)
-    _sub(coador, "geom", name="coador_haste", type="box", size=f"{0.011 * K:.4f} {0.004 * K:.4f} {0.045 * K:.4f}",
-         pos=f"{-0.006 * K:.4f} {-0.047 * K:.4f} {0.05 * K:.4f}", rgba=cor, group=3)
+    if not OBJETOS_XML.exists():
+        _sub(coador, "geom", name="coador_haste", type="box", size=f"{0.011 * K:.4f} {0.004 * K:.4f} {0.045 * K:.4f}",
+             pos=f"{-0.006 * K:.4f} {-0.047 * K:.4f} {0.05 * K:.4f}", rgba=cor, group=3)
+    _objetos_extra(asset, mundo)
     _sub(coador, "geom", name="coador_boca", type="cylinder", size=f"{0.048 * K:.4f} {0.01 * K:.4f}",
          pos=f"0 {0.002 * K:.4f} {0.186 * K:.4f}", rgba=cor, group=3, contype=0, conaffinity=0)
     # 4) câmeras: cabeça = a D435 original do G1 (robot0_rs_egoview) com o fovy da cor 16:9; punhos = os suportes
@@ -219,7 +251,100 @@ def monta_xml(caneca_xy, coador_xy, cabeca_pitch_graus=0.0):
         g = _sub(vis, "global")
     g.set("offwidth", "1280")
     g.set("offheight", "720")
+    if FISICA == "unitree":
+        _fisica_unitree(raiz)
     return ET.tostring(raiz, encoding="unicode")
+
+
+def cor_col():
+    return "0.95 0.35 0.2 0.6"
+
+
+_FRAG = {}
+
+
+def _objetos_medidos(asset):
+    """Lê o objetos_cafe.xml (chaleira, base, potes, tampa, colher e coador medidos, da cena Ψ0) uma vez por XML
+    montado: põe as malhas/materiais no <asset> e devolve os corpos por nome."""
+    if id(asset) in _FRAG:
+        return _FRAG[id(asset)]
+    fr = ET.parse(OBJETOS_XML).getroot()
+    pasta = OBJETOS_XML.parent / "assets"
+    for e in fr.find("asset"):
+        e = copy.deepcopy(e)
+        if e.get("file"):
+            e.set("file", str(pasta / e.get("file")))
+        asset.append(e)
+    _FRAG.clear()
+    _FRAG[id(asset)] = {b.get("name"): b for b in fr.find("worldbody").findall("body")}
+    return _FRAG[id(asset)]
+
+
+def _objetos_extra(asset, mundo):
+    """28/12: os outros objetos da mesa nas medidas reais: base de carregamento (BAS-001, Ø160), jarra/chaleira
+    (JAR-001, 232 de altura), pote de café marrom (PAC-001A, Ø110 x 60) com a tampa (TAM-001), a colher
+    (PAB-003, 120) e o pote de açúcar branco (PAB-001, Ø90/102 x 50) com a tampa (PAB-002, Ø95 x 40)."""
+    if not OBJETOS_XML.exists():
+        return
+    frag = _objetos_medidos(asset)
+    for nome in ("base_eletrica", "chaleira", "pote", "tampa", "scoop"):
+        x, y, yaw = OBJETOS_POS[nome]
+        b = copy.deepcopy(frag[nome])
+        dz = float(b.get("pos").split()[2])
+        b.set("pos", f"{x} {y} {TAMPO_Z + dz:.4f}")
+        b.set("quat", " ".join(f"{v:.6f}" for v in (np.cos(np.radians(yaw) / 2), 0, 0, np.sin(np.radians(yaw) / 2))))
+        mundo.append(b)
+    # pote de açúcar branco: paredes inclinadas (Ø90 embaixo -> Ø102 em cima, 50 de altura, 2 mm), fundo e tampa
+    x, y, _ = OBJETOS_POS["pote_branco"]
+    _sub(asset, "material", name="plastico_branco_pote", rgba="0.94 0.94 0.92 1", specular="0.3", shininess="0.4")
+    pb = _sub(mundo, "body", name="pote_branco", pos=f"{x} {y} {TAMPO_Z}")
+    _sub(pb, "freejoint", name="junta_pote_branco")
+    _sub(pb, "geom", name="pote_branco_fundo", type="cylinder", size="0.045 0.0015", pos="0 0 0.0015",
+         material="plastico_branco_pote", mass="0.02", condim=4)
+    n, h, r0, r1 = 24, 0.050, 0.045, 0.051
+    inc = np.arctan2(r1 - r0, h)
+    for i in range(n):
+        a = 2 * np.pi * i / n
+        rm = (r0 + r1) / 2
+        q = np.zeros(4)
+        # gira em z (a) e inclina para fora em torno do eixo tangente
+        qa = np.array([np.cos(a / 2), 0, 0, np.sin(a / 2)])
+        qi = np.array([np.cos(inc / 2), 0, np.sin(inc / 2), 0])   # topo para fora (Ø90 -> Ø102)
+        mujoco.mju_mulQuat(q, qa, qi)
+        _sub(pb, "geom", name=f"pote_branco_parede_{i:02d}", type="box",
+             size=f"0.001 {np.pi * rm / n * 1.08:.4f} {h / 2 / np.cos(inc):.4f}",
+             pos=f"{rm * np.cos(a):.4f} {rm * np.sin(a):.4f} {h / 2:.4f}", quat=" ".join(f"{v:.6f}" for v in q),
+             material="plastico_branco_pote", mass="0.004", condim=4)
+    tb = _sub(mundo, "body", name="tampa_branca", pos=f"{x} {y} {TAMPO_Z + h}")
+    _sub(tb, "freejoint", name="junta_tampa_branca")
+    _sub(tb, "geom", name="tampa_branca_disco", type="cylinder", size="0.0475 0.015", pos="0 0 0.015",
+         material="plastico_branco_pote", mass="0.035", condim=4)
+    # aba de apoio (só colisão): a tampa (Ø95) assenta na borda da boca (Ø102) em vez de cair para dentro
+    _sub(tb, "geom", name="tampa_branca_aba", type="cylinder", size="0.0515 0.001", pos="0 0 0.001",
+         rgba="0 0 0 0", group=3, mass="0.001", condim=4)
+    _sub(tb, "geom", name="tampa_branca_puxador", type="cylinder", size="0.010 0.005", pos="0 0 0.035",
+         material="plastico_branco_pote", mass="0.005", condim=4)
+
+
+def _fisica_unitree(raiz):
+    """Como o unitree_mujoco (unitree_robots/g1): sem <option> (padrões do MuJoCo), juntas dos dedos com o
+    damping/armature/frictionloss do g1_29dof_with_hand (finger_motor) e atuadores dos dedos = motor de torque."""
+    op = raiz.find("option")
+    if op is not None:
+        for k in ("impratio", "density", "viscosity", "cone", "timestep", "integrator"):
+            op.attrib.pop(k, None)
+    for j in raiz.iter("joint"):
+        if "_hand_" in (j.get("name") or ""):
+            j.set("damping", "0.05")
+            j.set("armature", "0.01")
+            j.set("frictionloss", "0.1")
+    for g in raiz.find("actuator"):
+        if "_hand_" in (g.get("name") or ""):
+            fr = g.get("forcerange", "-2.45 2.45")
+            for k in ("biastype", "biasprm", "gainprm", "forcelimited", "forcerange"):
+                g.attrib.pop(k, None)
+            g.set("ctrlrange", fr)
+            g.set("ctrllimited", "true")
 
 
 def sorteia(rng, separacao=0.17):
@@ -265,7 +390,7 @@ class Robo:
             for l in MAO_SDK:
                 d.qpos[self.mao_q[l]] = 0.0
             if caneca_xy is not None:
-                d.qpos[self.caneca_q:self.caneca_q + 7] = [caneca_xy[0], caneca_xy[1], TAMPO_Z + 0.049, 1, 0, 0, 0]
+                d.qpos[self.caneca_q:self.caneca_q + 7] = [caneca_xy[0], caneca_xy[1], TAMPO_Z + CANECA_Z, 1, 0, 0, 0]
             if coador_xy is not None:
                 d.mocap_pos[self.coador_mocap] = [coador_xy[0], coador_xy[1], TAMPO_Z]
             mujoco.mj_forward(m, d)
@@ -273,6 +398,8 @@ class Robo:
             self.alvo_cmd = Q_GRAV.copy()
             self.mao_alvo = {l: np.zeros(7) for l in MAO_SDK}
             self.mao_alvo_cmd = {l: np.zeros(7) for l in MAO_SDK}
+            self.mao_kp = {l: np.full(7, 1.5) for l in MAO_SDK}
+            self.mao_kd = {l: np.full(7, 0.2) for l in MAO_SDK}
             self.panico, self.motivo = False, ""
             self.n_cmd = 0
 
@@ -297,6 +424,8 @@ class Robo:
         with self.lock:
             if not self.panico:
                 self.mao_alvo_cmd[lado] = np.array([float(c["q"]) for c in mc[:7]])
+                self.mao_kp[lado] = np.array([float(c.get("kp", 1.5)) for c in mc[:7]])
+                self.mao_kd[lado] = np.array([float(c.get("kd", 0.2)) for c in mc[:7]])
 
     def rearme(self, msg):
         with self.lock:
@@ -325,8 +454,12 @@ class Robo:
             if a.comp_gravidade:
                 tau += a.comp_gravidade * d.qfrc_bias[self.vadr]
             d.ctrl[self.act] = tau
-            for l in MAO_SDK:   # mãos da NVIDIA: atuadores de POSIÇÃO
-                d.ctrl[self.mao_act[l]] = self.mao_alvo[l]
+            for l in MAO_SDK:
+                if FISICA == "unitree":   # Dex3: motor de torque, PD como o SDK (kp/kd do comando)
+                    qm, vm = d.qpos[self.mao_q[l]], d.qvel[self.mao_v[l]]
+                    d.ctrl[self.mao_act[l]] = self.mao_kp[l] * (self.mao_alvo[l] - qm) - self.mao_kd[l] * vm
+                else:              # mãos da NVIDIA: atuadores de POSIÇÃO
+                    d.ctrl[self.mao_act[l]] = self.mao_alvo[l]
         mujoco.mj_step(m, d)
 
     # ── mensagens de estado ──
@@ -582,15 +715,20 @@ def main():
     ap.add_argument("--punho-dir-girado", type=int, default=0,
                     help="1 = gira o quadro do punho direito 180° (o suporte do modelo já reproduz a montagem invertida do real)")
     ap.add_argument("--cabeca-pitch-graus", type=float, default=10.0, help="+ = a câmera da cabeça olha mais para cima")
-    ap.add_argument("--vel-braco", type=float, default=0.3, help="como a ponte v3 do robô")
-    ap.add_argument("--kp-braco", type=float, default=40.0)
-    ap.add_argument("--kp-punho", type=float, default=20.0)
+    ap.add_argument("--vel-braco", type=float, default=0.6, help="como a ponte v3 do robô (init de 12/11: 0,6)")
+    ap.add_argument("--kp-braco", type=float, default=80.0, help="teto do kp do braço (init: 80)")
+    ap.add_argument("--kp-punho", type=float, default=40.0, help="teto do kp do punho (init: 40)")
+    ap.add_argument("--fisica", choices=["unitree", "nvidia"], default="unitree",
+                    help="unitree = como o unitree_mujoco (padrão); nvidia = a da cena do RoboCasa")
+    ap.add_argument("--mesa", type=float, nargs=2, default=[0.90, 1.40], metavar=("PROF", "LARG"),
+                    help="tampo em m (profundidade, largura)")
     ap.add_argument("--vel-mao", type=float, default=5.0)
     ap.add_argument("--comp-gravidade", type=float, default=0.0)
     ap.add_argument("--fps", type=float, default=30.0)
     ap.add_argument("--foto", default=None, help="salva as câmeras + uma vista de fora e sai")
     ap.add_argument("--web", type=int, default=0, help="porta da vista pelo navegador (0 = desligada)")
     a = ap.parse_args()
+    globals().update(FISICA=a.fisica, MESA_TAMANHO=tuple(a.mesa))
     rng = np.random.default_rng(a.semente)
     if a.aleatorio:
         a.caneca, a.coador = sorteia(rng)

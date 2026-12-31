@@ -164,3 +164,30 @@ máquina de treino: ajuste antes de usar.
 
 As cozinhas (Lightwheel), o Isaac Sim (NVIDIA) e o modelo do G1 (Unitree) **não** estão neste repositório: o instalador
 baixa de cada fonte, e valem as licenças deles. `robo_unitree.py` foi adaptado do `unitree_sim_isaaclab` da Unitree.
+
+## Claude no robô real
+
+O Claude conversa com a pessoa e controla o G1 por ferramentas (ver, medir, mover a mão, mexer os dedos). Não há treino:
+ele olha as câmeras, mede em 3D e decide. O WLA não participa.
+
+| Arquivo | O que faz |
+|---|---|
+| `painel_claude.py`, `painel_claude.html` | tela de conversa; abre o Claude Code e retoma sozinho se a resposta travar |
+| `servidor_gemini.py` | ferramentas e servidor de ações (mesmo protocolo do WLA, porta 8601) |
+| `servidor_textos.py` | instruções e lista de ferramentas |
+| `alcance.py` | escolhe o giro do tronco e confere se o braço bate no corpo |
+| `cameras_ao_vivo.py` | câmeras do robô ao vivo na tela |
+| `cafe_claude_real.sh` / `cafe_claude.sh` | abre tudo para o robô real / para a simulação |
+
+No notebook (com `claude auth login` já feito):
+
+```bash
+bash cafe_claude_real.sh
+```
+
+Ele mostra o comando que deve ser rodado na PGX. **O robô se move**: fique com o botão de pânico na mão. Só a junta 20
+(pulso esquerdo, com defeito) fica fora do controle. Não há parada por temperatura: acompanhe os ombros no painel.
+
+Situação em 30/12/2026, no robô real: caneca no coador, e pegar, inclinar (vazia) e devolver a chaleira já funcionaram, com
+ajuda da pessoa em alguns momentos. Abrir o pote de café ainda não foi confirmado. Faltam no git: `suporte.usda` e
+`scoop_punho.usda` (suporte da colher; `faz_suporte.py` os gera).

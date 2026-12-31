@@ -118,7 +118,7 @@ padding:5px 8px;display:none;font-size:12.5px}
   <button id="bRearma" onclick="pede('rearmar','Rearmar a ponte? (o cogumelo precisa estar solto)')">Rearmar</button>
   <button id="bGrav" onclick="pede('pose:gravacao','Ir para a pose de GRAVAÇÃO?')">Pose de<br>gravação</button>
   <button id="bIni" onclick="pede('pose:inicial','Ir para a pose INICIAL?')">Pose<br>inicial</button>
-  <button id="bDesc" onclick="pede('pose:descanso','Ir para o DESCANSO (punho fechado)?')">Descanso</button>
+  <button id="bDesc" onclick="pede('pose:descanso','Ir para o DESCANSO (mão aberta)?')">Descanso</button>
 </div>
 <div id="conf"><p id="confTxt"></p><div><button onclick="fecha()">Não</button><button id="sim">Sim</button></div></div>
 <div id="msg"></div>
